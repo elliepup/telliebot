@@ -341,26 +341,84 @@ type Settings struct {
 	ChannelID string
 	// Timezone is an IANA name, like "America/New_York". Empty means UTC.
 	Timezone string
+	// ChannelError says why posting in the channel last failed, when it
+	// did: one of the Channel* reasons. Empty while posting works.
+	ChannelError   string
+	ChannelErrorAt time.Time
+}
+
+// Why posting in a notification channel failed.
+const (
+	ChannelDeleted     = "deleted"     // the channel is gone
+	ChannelNoAccess    = "access"      // the bot can't see the channel
+	ChannelPermissions = "permissions" // the bot can't post or embed there
+)
+
+// Channel returns the channel to post in, or "" if none is set or posting
+// there is failing.
+func (st Settings) Channel() string {
+	if st.ChannelError != "" {
+		return ""
+	}
+	return st.ChannelID
 }
 
 // Settings returns a scope's settings, which are empty if never set.
 func (s *Store) Settings(ctx context.Context, scope string) (Settings, error) {
 	var st Settings
-	err := s.db.QueryRowContext(ctx, `SELECT channel_id, timezone FROM scope_settings WHERE scope = ?`, scope).
-		Scan(&st.ChannelID, &st.Timezone)
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT channel_id, timezone, channel_error, channel_error_at FROM scope_settings WHERE scope = ?`, scope).
+		Scan(&st.ChannelID, &st.Timezone, &st.ChannelError, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Settings{}, nil
+	}
+	if at != 0 {
+		st.ChannelErrorAt = time.Unix(at, 0)
 	}
 	return st, err
 }
 
-// SetChannel sets where a server's notifications go.
+// SetChannel sets where a server's notifications go, and forgets any
+// failure to post in the old one.
 func (s *Store) SetChannel(ctx context.Context, scope, channelID string) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO scope_settings (scope, channel_id) VALUES (?, ?)
-		ON CONFLICT (scope) DO UPDATE SET channel_id = excluded.channel_id`,
+		ON CONFLICT (scope) DO UPDATE SET channel_id = excluded.channel_id,
+			channel_error = '', channel_error_at = 0, channel_warned = 0`,
 		scope, channelID)
 	return err
+}
+
+// MarkChannelFailed records that posting in a scope's channel failed for
+// good. It does nothing if the channel has changed since.
+func (s *Store) MarkChannelFailed(ctx context.Context, scope, channelID, reason string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE scope_settings SET channel_error = ?, channel_error_at = ?
+		WHERE scope = ? AND channel_id = ?`,
+		reason, at.Unix(), scope, channelID)
+	return err
+}
+
+// ClearChannelFailure records that posting in a scope's channel works
+// again, so the server can be warned afresh if it breaks later.
+func (s *Store) ClearChannelFailure(ctx context.Context, scope string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE scope_settings SET channel_error = '', channel_error_at = 0, channel_warned = 0
+		WHERE scope = ? AND (channel_error != '' OR channel_warned != 0)`, scope)
+	return err
+}
+
+// TakeChannelWarning reports whether a scope's channel is failing and the
+// server hasn't been warned yet, and marks it warned.
+func (s *Store) TakeChannelWarning(ctx context.Context, scope string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE scope_settings SET channel_warned = 1
+		WHERE scope = ? AND channel_error != '' AND channel_warned = 0`, scope)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // SetChannelIfUnset sets the channel only if none is set yet. It reports

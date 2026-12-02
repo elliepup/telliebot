@@ -245,3 +245,53 @@ func TestSettings(t *testing.T) {
 		t.Error("an empty channel counts as unset")
 	}
 }
+
+func TestChannelFailure(t *testing.T) {
+	s := newStore(t)
+	at := time.Unix(1_800_000_000, 0)
+	if err := s.SetChannel(ctx, "guild:1", "c1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A failure for a channel that's since been replaced is ignored.
+	s.MarkChannelFailed(ctx, "guild:1", "old", ChannelDeleted, at)
+	if st, _ := s.Settings(ctx, "guild:1"); st.ChannelError != "" || st.Channel() != "c1" {
+		t.Errorf("stale failure recorded: %+v", st)
+	}
+
+	s.MarkChannelFailed(ctx, "guild:1", "c1", ChannelPermissions, at)
+	st, _ := s.Settings(ctx, "guild:1")
+	if st.ChannelError != ChannelPermissions || !st.ChannelErrorAt.Equal(at) || st.Channel() != "" || st.ChannelID != "c1" {
+		t.Errorf("after failure: %+v", st)
+	}
+
+	// The server is warned once.
+	if ok, err := s.TakeChannelWarning(ctx, "guild:1"); !ok || err != nil {
+		t.Fatalf("first warning: %v %v", ok, err)
+	}
+	if ok, _ := s.TakeChannelWarning(ctx, "guild:1"); ok {
+		t.Error("warned twice")
+	}
+
+	// Working again clears it, and a later failure warns again.
+	s.ClearChannelFailure(ctx, "guild:1")
+	if st, _ := s.Settings(ctx, "guild:1"); st.ChannelError != "" || st.Channel() != "c1" {
+		t.Errorf("after clearing: %+v", st)
+	}
+	s.MarkChannelFailed(ctx, "guild:1", "c1", ChannelDeleted, at)
+	if ok, _ := s.TakeChannelWarning(ctx, "guild:1"); !ok {
+		t.Error("a new failure should warn again")
+	}
+
+	// Picking a channel clears it too.
+	s.SetChannel(ctx, "guild:1", "c2")
+	if st, _ := s.Settings(ctx, "guild:1"); st.ChannelError != "" || st.Channel() != "c2" {
+		t.Errorf("after a new channel: %+v", st)
+	}
+	if ok, _ := s.TakeChannelWarning(ctx, "guild:1"); ok {
+		t.Error("nothing to warn about")
+	}
+	if ok, _ := s.TakeChannelWarning(ctx, "guild:none"); ok {
+		t.Error("no settings, no warning")
+	}
+}

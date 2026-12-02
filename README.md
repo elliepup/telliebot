@@ -95,7 +95,11 @@ Follow a show or anime that's still airing to get pinged when new episodes come 
 - `/schedule` shows the coming week's episodes for everything followed in the server (or DM)
 - `/notifications [channel] [timezone]` shows or changes where pings go and the time zone. It's
   limited to people with **Manage Server** by default. Until a channel is set, the channel of the
-  first 🔔 Follow is used
+  first 🔔 Follow is used, if the bot can post there. Setting a channel checks the bot has **View
+  Channel**, **Send Messages** and **Embed Links** in it
+- If the channel is deleted or the bot loses permission to post there, alerts go out by DM instead
+  until it's fixed. `/notifications` shows what's wrong, and the server gets one public warning
+  (pinging no one) the next time anyone uses the bot there
 - Anime come from AniList with exact air times (the Japanese broadcast, so streaming can be a
   little later). Shows come from TMDB, which only knows the date and only the next episode, so
   they're announced at noon in the chosen time zone (UTC by default)

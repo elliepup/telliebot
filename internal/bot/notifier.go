@@ -297,10 +297,11 @@ func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
 		if err != nil {
 			slog.Warn("load settings", "scope", d.Scope, "err", err)
 		}
-		channelID = st.ChannelID
+		channelID = st.Channel()
 	}
 
 	var mention []string
+	dmed := map[string]bool{}
 	label := b.scopeLabel(ctx, d.Scope)
 	for _, u := range followers {
 		dm, ping := delivery(d.Scope, prefs[u], channelID != "")
@@ -310,6 +311,7 @@ func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
 				Embeds:          embed,
 				AllowedMentions: &discordgo.MessageAllowedMentions{},
 			})
+			dmed[u] = err == nil
 			if err != nil {
 				if cannotDM(err) {
 					if err := b.store.MarkDMFailed(ctx, u, d.Scope); err != nil {
@@ -329,20 +331,33 @@ func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
 	}
 
 	// Discord allows 100 mentioned users and 2000 characters per message,
-	// so big follower lists are pinged across several messages.
+	// so big follower lists are pinged across several messages. If the
+	// channel turns out to be gone or locked, everyone not yet pinged gets
+	// a DM instead, so the episode isn't lost.
+	channelBroken := false
 	for k, batch := range batches(mention, mentionBatch) {
-		mentions := make([]string, len(batch))
-		for n, u := range batch {
-			mentions[n] = "<@" + u + ">"
+		if !channelBroken {
+			mentions := make([]string, len(batch))
+			for n, u := range batch {
+				mentions[n] = "<@" + u + ">"
+			}
+			msg := &discordgo.MessageSend{
+				Content:         strings.Join(mentions, " "),
+				AllowedMentions: &discordgo.MessageAllowedMentions{Users: batch},
+			}
+			if k == 0 {
+				msg.Embeds = embed
+			}
+			_, channelBroken = channelFailure(b.post(ctx, d.Scope, msg))
+			if !channelBroken {
+				continue
+			}
 		}
-		msg := &discordgo.MessageSend{
-			Content:         strings.Join(mentions, " "),
-			AllowedMentions: &discordgo.MessageAllowedMentions{Users: batch},
+		for _, u := range batch {
+			if !dmed[u] {
+				b.dm(u, &discordgo.MessageSend{Content: label, Embeds: embed, AllowedMentions: &discordgo.MessageAllowedMentions{}})
+			}
 		}
-		if k == 0 {
-			msg.Embeds = embed
-		}
-		b.post(ctx, d.Scope, msg)
 	}
 }
 
@@ -360,33 +375,49 @@ func batches(ids []string, size int) [][]string {
 }
 
 // post sends a message to a scope: the server's notification channel, or a
-// DM for a user scope.
-func (b *Bot) post(ctx context.Context, scope string, msg *discordgo.MessageSend) {
+// DM for a user scope. When posting in a server's channel fails for good,
+// that's recorded, so alerts go by DM until it's fixed; a post that works
+// clears it.
+func (b *Bot) post(ctx context.Context, scope string, msg *discordgo.MessageSend) error {
 	channelID := ""
+	guild := storage.IsGuildScope(scope)
 	switch {
-	case strings.HasPrefix(scope, "guild:"):
+	case guild:
 		st, err := b.store.Settings(ctx, scope)
 		if err != nil {
 			slog.Warn("load settings", "scope", scope, "err", err)
-			return
+			return err
 		}
-		channelID = st.ChannelID
+		channelID = st.Channel()
 	case strings.HasPrefix(scope, "user:"):
 		ch, err := b.msg.UserChannelCreate(strings.TrimPrefix(scope, "user:"))
 		if err != nil {
 			slog.Warn("open DM", "scope", scope, "err", err)
-			return
+			return err
 		}
 		channelID = ch.ID
 	}
 	if channelID == "" {
 		slog.Warn("no channel to post to", "scope", scope)
-		return
+		return errNoChannel
 	}
-	if _, err := b.msg.ChannelMessageSendComplex(channelID, msg); err != nil {
+	_, err := b.msg.ChannelMessageSendComplex(channelID, msg)
+	if err != nil {
 		// Usually a deleted channel, missing permissions, or closed DMs.
 		slog.Warn("post notification", "scope", scope, "channel", channelID, "err", err)
+		if reason, ok := channelFailure(err); ok && guild {
+			if err := b.store.MarkChannelFailed(ctx, scope, channelID, reason, b.now()); err != nil {
+				slog.Warn("record channel failure", "err", err)
+			}
+		}
+		return err
 	}
+	if guild {
+		if err := b.store.ClearChannelFailure(ctx, scope); err != nil {
+			slog.Warn("clear channel failure", "err", err)
+		}
+	}
+	return nil
 }
 
 // episodeEmbed is the card for a new episode.

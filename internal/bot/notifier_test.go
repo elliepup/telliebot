@@ -32,6 +32,8 @@ type fakeDiscord struct {
 	closed map[string]bool
 	// down makes every send fail, like a network error.
 	down bool
+	// broken are channels that refuse posts, with Discord's error code.
+	broken map[string]int
 }
 
 func (f *fakeDiscord) ChannelMessageSendComplex(ch string, m *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
@@ -39,6 +41,12 @@ func (f *fakeDiscord) ChannelMessageSendComplex(ch string, m *discordgo.MessageS
 	defer f.mu.Unlock()
 	if f.down {
 		return nil, errors.New("connection reset")
+	}
+	if code, ok := f.broken[ch]; ok {
+		return nil, &discordgo.RESTError{
+			Response: &http.Response{Status: "403 Forbidden"},
+			Message:  &discordgo.APIErrorMessage{Code: code},
+		}
 	}
 	if u, ok := strings.CutPrefix(ch, "dm-"); ok && f.closed[u] {
 		return nil, &discordgo.RESTError{
