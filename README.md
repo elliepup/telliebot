@@ -84,6 +84,8 @@ Follow a show or anime that's still airing to get pinged when new episodes come 
   show or anime (type to search, or pick from the watchlist), and `/unfollow title:` stops it
 - Each person follows for themselves. In a server, one message goes to the notification channel
   and pings everyone following that title. In DMs, the bot DMs you
+- Episodes that come out at the same time are sent together: one DM with a card for each episode
+  you follow, and one channel message with all the cards that mentions each person once
 - `/notify-me how:` lets each person choose, per list, to get a **DM**, a **channel ping**, or
   **both**. Servers default to the channel and groups to DMs. On its own, `/notify-me` shows your
   setting for every list. Follow confirmations in a server also have a 📬 **DM me instead** button
