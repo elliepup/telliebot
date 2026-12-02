@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -10,6 +11,7 @@ import (
 	_ "time/tzdata" // time zones for notifications, even without a system zoneinfo
 
 	"github.com/elliepup/telliebot/internal/anilist"
+	"github.com/elliepup/telliebot/internal/backup"
 	"github.com/elliepup/telliebot/internal/bot"
 	"github.com/elliepup/telliebot/internal/config"
 	"github.com/elliepup/telliebot/internal/pick"
@@ -30,6 +32,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer store.Close()
+
+	if cfg.BackupDir != "" {
+		if err := backup.CheckDir(cfg.BackupDir); err != nil {
+			slog.Error("backup folder", "dir", cfg.BackupDir, "err", err)
+			os.Exit(1)
+		}
+	}
 
 	sources := map[pick.Kind]pick.Source{
 		pick.Anime: anilist.New(),
@@ -55,7 +64,19 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	backupsDone := make(chan struct{})
+	if cfg.BackupDir != "" {
+		slog.Info("daily backups on", "dir", cfg.BackupDir, "after", fmt.Sprintf("%02d:00 UTC", cfg.BackupHour), "keep", cfg.BackupKeep)
+		go func() {
+			defer close(backupsDone)
+			backup.New(store, cfg.BackupDir, cfg.BackupHour, cfg.BackupKeep).Run(ctx)
+		}()
+	} else {
+		close(backupsDone)
+	}
 	slog.Info("telliebot is running; press Ctrl+C to stop", "db", cfg.DBPath)
 	<-ctx.Done()
 	slog.Info("shutting down")
+	<-backupsDone // don't close the database under a running backup
 }

@@ -36,3 +36,6 @@ go.work.sum
 *.db
 *.db-wal
 *.db-shm
+
+# Database backups (BACKUP_DIR)
+backups/

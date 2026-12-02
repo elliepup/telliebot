@@ -6,6 +6,8 @@ services:
     restart: unless-stopped
     volumes:
       - telliebot-data:/data # seen list and watchlist (SQLite)
+      # Daily backups, with BACKUP_DIR=/backups in .env. See the README.
+      # - ./backups:/backups
 
 volumes:
   telliebot-data:
