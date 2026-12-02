@@ -181,7 +181,7 @@ func (b *Bot) setNotify(ctx context.Context, userID string, l list, mode string)
 		if err != nil {
 			slog.Warn("load settings", "err", err)
 		}
-		channelID = st.ChannelID
+		channelID = st.Channel()
 	}
 	dm, mention := delivery(l.Scope, storage.NotifyPref{Mode: mode}, channelID != "")
 	e := successEmbed("🔔 Alerts updated", fmt.Sprintf("New episodes of what you follow in **%s**:\n%s", escape(name), describeDelivery(dm, mention, channelID)))
@@ -226,7 +226,7 @@ func (b *Bot) notifyOverview(ctx context.Context, i *discordgo.InteractionCreate
 			if err != nil {
 				slog.Warn("load settings", "err", err)
 			}
-			channelID = st.ChannelID
+			channelID = st.Channel()
 		}
 		p := prefs[sc]
 		dm, mention := delivery(sc, p, channelID != "")
@@ -350,8 +350,8 @@ func (b *Bot) dmFailureNotice(ctx context.Context, userID string) *discordgo.Mes
 		name := "**" + escape(b.scopeName(ctx, sc)) + "**"
 		instead := "so you'll miss alerts until you fix it"
 		if storage.IsGuildScope(sc) {
-			if st, err := b.store.Settings(ctx, sc); err == nil && st.ChannelID != "" {
-				instead = "so you're getting pinged in <#" + st.ChannelID + "> instead"
+			if st, err := b.store.Settings(ctx, sc); err == nil && st.Channel() != "" {
+				instead = "so you're getting pinged in <#" + st.Channel() + "> instead"
 			}
 		}
 		lines = append(lines, fmt.Sprintf("• Your new-episode DMs for %s stopped working, %s.", name, instead))

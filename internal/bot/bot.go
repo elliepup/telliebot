@@ -325,6 +325,7 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 		if data.Name != "notify-me" {
 			b.tellDMFailures(i)
 		}
+		b.warnChannelFailure(i)
 
 	case discordgo.InteractionApplicationCommandAutocomplete:
 		b.onAutocomplete(i)

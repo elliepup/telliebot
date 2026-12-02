@@ -128,6 +128,11 @@ var migrations = []string{
 		PRIMARY KEY (user_id, scope)
 	);
 	CREATE INDEX notify_prefs_scope ON notify_prefs(scope);`,
+
+	// 6: when a server's notification channel stops accepting posts.
+	`ALTER TABLE scope_settings ADD COLUMN channel_error TEXT NOT NULL DEFAULT ''; -- '' when posting works
+	ALTER TABLE scope_settings ADD COLUMN channel_error_at INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE scope_settings ADD COLUMN channel_warned INTEGER NOT NULL DEFAULT 0; -- the server's been told`,
 }
 
 // Store is a SQLite-backed store. It is safe for concurrent use.

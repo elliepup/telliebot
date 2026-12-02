@@ -123,10 +123,13 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 	if l.isGroup() {
 		where = "By DM, to each follower in the group"
 	} else if i.GuildID != "" {
-		if set, err := b.store.SetChannelIfUnset(ctx, scope, i.ChannelID); err != nil {
-			slog.Warn("set default channel", "err", err)
-		} else if set {
-			slog.Info("notification channel defaulted", "scope", scope, "channel", i.ChannelID)
+		// Only default to this channel if the bot can post here.
+		if missingPerms(i.AppPermissions) == nil {
+			if set, err := b.store.SetChannelIfUnset(ctx, scope, i.ChannelID); err != nil {
+				slog.Warn("set default channel", "err", err)
+			} else if set {
+				slog.Info("notification channel defaulted", "scope", scope, "channel", i.ChannelID)
+			}
 		}
 		st, err := b.store.Settings(ctx, scope)
 		if err != nil {
@@ -136,8 +139,8 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 		if err != nil {
 			slog.Warn("load notify pref", "err", err)
 		}
-		dm, mention := delivery(scope, p, st.ChannelID != "")
-		where = describeDelivery(dm, mention, st.ChannelID)
+		dm, mention := delivery(scope, p, st.Channel() != "")
+		where = describeDelivery(dm, mention, st.Channel())
 		offerDM = !dm
 	}
 
@@ -326,6 +329,15 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 	// Check the time zone before saving anything, so a typo doesn't leave
 	// the channel half-changed.
 	for _, o := range opts {
+		if o.Name == "channel" && i.GuildID != "" {
+			ch := o.ChannelValue(nil)
+			if perms, ok := b.botPermsIn(ch.ID); ok {
+				if missing := missingPerms(perms); missing != nil {
+					b.reply(i, withHint(errorEmbed(cantPostMessage(ch.ID, missing)+" Nothing was changed."), "Check the channel's permissions for my role"), nil)
+					return
+				}
+			}
+		}
 		if o.Name != "timezone" {
 			continue
 		}
@@ -378,10 +390,15 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 // settingsEmbed shows where new-episode pings go and the time zone.
 func settingsEmbed(st storage.Settings, inGuild bool, notes []string) *discordgo.MessageEmbed {
 	where := "By DM"
+	problem := ""
 	if inGuild {
 		where = "Not set yet: the first 🔔 Follow picks the channel it's used in"
 		if st.ChannelID != "" {
 			where = "<#" + st.ChannelID + ">"
+		}
+		if problem = channelProblem(st); problem != "" {
+			notes = append([]string{problem}, notes...)
+			where += " (not working)"
 		}
 	}
 	tz := st.Timezone
@@ -389,6 +406,9 @@ func settingsEmbed(st storage.Settings, inGuild bool, notes []string) *discordgo
 		tz = "UTC"
 	}
 	e := infoEmbed("🔔 New-episode notifications", strings.Join(notes, "\n"))
+	if problem != "" {
+		e.Color = colorWarn
+	}
 	e.Fields = []*discordgo.MessageEmbedField{
 		field("Channel", where, true),
 		field("Time zone", tz, true),
