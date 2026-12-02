@@ -210,6 +210,10 @@ func (b *Bot) announceDue(ctx context.Context) {
 		return
 	}
 	zones := map[string]*time.Location{}
+	// What's due is sent together per list, so several episodes airing at
+	// once make one message, not one each.
+	var scopes []string
+	byScope := map[string][]storage.Scheduled{}
 	for _, d := range due {
 		loc, ok := zones[d.Scope]
 		if !ok {
@@ -236,7 +240,13 @@ func (b *Bot) announceDue(ctx context.Context) {
 		if at.Before(d.Since) {
 			continue // it aired before anyone here followed it
 		}
-		b.announce(ctx, d)
+		if _, ok := byScope[d.Scope]; !ok {
+			scopes = append(scopes, d.Scope)
+		}
+		byScope[d.Scope] = append(byScope[d.Scope], d)
+	}
+	for _, sc := range scopes {
+		b.announce(ctx, sc, byScope[sc])
 	}
 }
 
@@ -271,50 +281,81 @@ func loadLocation(tz string) *time.Location {
 	return loc
 }
 
-// announce tells a scope's followers about a new episode. Each follower
-// gets a DM, a mention in the notification channel, or both, by their
-// setting. Mentions are batched into as few channel messages as Discord
-// allows. A server follower whose DM fails is mentioned instead.
-func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
-	followers, err := b.store.Followers(ctx, d.Scope, d.Item.ID)
-	if err != nil || len(followers) == 0 {
+// maxCards is how many embeds Discord allows in one message.
+const maxCards = 10
+
+// announce tells a scope's followers about new episodes that are due
+// together. Each follower gets a DM, a mention in the notification channel,
+// or both, by their setting:
+//
+//   - a DM holds the cards for just the episodes that person follows
+//   - one channel message holds every card someone there is pinged for,
+//     and mentions each follower once
+//
+// Messages are split only where Discord's limits require it. A server
+// follower whose DM fails is mentioned instead, and if the channel turns
+// out to be gone or locked, everyone who was to be mentioned gets a DM.
+func (b *Bot) announce(ctx context.Context, scope string, eps []storage.Scheduled) {
+	cards := make([]*discordgo.MessageEmbed, len(eps))
+	follows := map[string][]int{} // user -> their cards, by index
+	var users []string            // in the order first seen
+	for k, d := range eps {
+		cards[k] = episodeEmbed(d.Item, d.Episode)
+		fs, err := b.store.Followers(ctx, scope, d.Item.ID)
+		if err != nil {
+			slog.Warn("load followers", "scope", scope, "id", d.Item.ID, "err", err)
+			continue
+		}
+		for _, u := range fs {
+			if _, ok := follows[u]; !ok {
+				users = append(users, u)
+			}
+			follows[u] = append(follows[u], k)
+		}
+	}
+	if len(users) == 0 {
 		return
 	}
-	embed := []*discordgo.MessageEmbed{episodeEmbed(d.Item, d.Episode)}
-	if !storage.IsGuildScope(d.Scope) && !isGroupScope(d.Scope) {
+	cardsOf := func(u string) []*discordgo.MessageEmbed {
+		out := make([]*discordgo.MessageEmbed, 0, len(follows[u]))
+		for _, k := range follows[u] {
+			out = append(out, cards[k])
+		}
+		return out
+	}
+
+	if !storage.IsGuildScope(scope) && !isGroupScope(scope) {
 		// Someone's own list, from DMs.
-		b.post(ctx, d.Scope, &discordgo.MessageSend{Embeds: embed, AllowedMentions: &discordgo.MessageAllowedMentions{}})
+		for _, chunk := range chunks(cards, maxCards) {
+			b.post(ctx, scope, &discordgo.MessageSend{Embeds: chunk, AllowedMentions: &discordgo.MessageAllowedMentions{}})
+		}
 		return
 	}
 
-	prefs, err := b.store.NotifyPrefs(ctx, d.Scope)
+	prefs, err := b.store.NotifyPrefs(ctx, scope)
 	if err != nil {
-		slog.Warn("load notify prefs; using defaults", "scope", d.Scope, "err", err)
+		slog.Warn("load notify prefs; using defaults", "scope", scope, "err", err)
 	}
 	channelID := ""
-	if storage.IsGuildScope(d.Scope) {
-		st, err := b.store.Settings(ctx, d.Scope)
+	if storage.IsGuildScope(scope) {
+		st, err := b.store.Settings(ctx, scope)
 		if err != nil {
-			slog.Warn("load settings", "scope", d.Scope, "err", err)
+			slog.Warn("load settings", "scope", scope, "err", err)
 		}
 		channelID = st.Channel()
 	}
 
+	label := b.scopeLabel(ctx, scope)
 	var mention []string
 	dmed := map[string]bool{}
-	label := b.scopeLabel(ctx, d.Scope)
-	for _, u := range followers {
-		dm, ping := delivery(d.Scope, prefs[u], channelID != "")
+	for _, u := range users {
+		dm, ping := delivery(scope, prefs[u], channelID != "")
 		if dm {
-			err := b.dm(u, &discordgo.MessageSend{
-				Content:         label,
-				Embeds:          embed,
-				AllowedMentions: &discordgo.MessageAllowedMentions{},
-			})
+			err := b.dmCards(u, label, cardsOf(u))
 			dmed[u] = err == nil
 			if err != nil {
 				if cannotDM(err) {
-					if err := b.store.MarkDMFailed(ctx, u, d.Scope); err != nil {
+					if err := b.store.MarkDMFailed(ctx, u, scope); err != nil {
 						slog.Warn("record DM failure", "err", err)
 					}
 				}
@@ -330,35 +371,80 @@ func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
 		return
 	}
 
-	// Discord allows 100 mentioned users and 2000 characters per message,
-	// so big follower lists are pinged across several messages. If the
-	// channel turns out to be gone or locked, everyone not yet pinged gets
-	// a DM instead, so the episode isn't lost.
-	channelBroken := false
-	for k, batch := range batches(mention, mentionBatch) {
-		if !channelBroken {
-			mentions := make([]string, len(batch))
-			for n, u := range batch {
-				mentions[n] = "<@" + u + ">"
-			}
-			msg := &discordgo.MessageSend{
-				Content:         strings.Join(mentions, " "),
-				AllowedMentions: &discordgo.MessageAllowedMentions{Users: batch},
-			}
-			if k == 0 {
-				msg.Embeds = embed
-			}
-			_, channelBroken = channelFailure(b.post(ctx, d.Scope, msg))
-			if !channelBroken {
-				continue
-			}
-		}
-		for _, u := range batch {
-			if !dmed[u] {
-				b.dm(u, &discordgo.MessageSend{Content: label, Embeds: embed, AllowedMentions: &discordgo.MessageAllowedMentions{}})
-			}
+	// The channel gets the cards that someone there is pinged for.
+	wanted := make([]bool, len(cards))
+	for _, u := range mention {
+		for _, k := range follows[u] {
+			wanted[k] = true
 		}
 	}
+	var shown []*discordgo.MessageEmbed
+	for k, c := range cards {
+		if wanted[k] {
+			shown = append(shown, c)
+		}
+	}
+
+	// Discord allows 100 mentioned users, 2000 characters and 10 embeds per
+	// message, so big lists of followers or cards span several messages.
+	mentionBatches := batches(mention, mentionBatch)
+	cardChunks := chunks(shown, maxCards)
+	for k := range max(len(mentionBatches), len(cardChunks)) {
+		var batch []string
+		if k < len(mentionBatches) {
+			batch = mentionBatches[k]
+		}
+		mentions := make([]string, len(batch))
+		for n, u := range batch {
+			mentions[n] = "<@" + u + ">"
+		}
+		msg := &discordgo.MessageSend{
+			Content:         strings.Join(mentions, " "),
+			AllowedMentions: &discordgo.MessageAllowedMentions{Users: batch},
+		}
+		if k < len(cardChunks) {
+			msg.Embeds = cardChunks[k]
+		}
+		if _, broken := channelFailure(b.post(ctx, scope, msg)); broken {
+			// Rare after the first message, so it's simplest to DM everyone
+			// who was to be mentioned, even if that repeats a card.
+			for _, u := range mention {
+				if !dmed[u] {
+					b.dmCards(u, label, cardsOf(u))
+				}
+			}
+			return
+		}
+	}
+}
+
+// dmCards DMs a user episode cards under a label, 10 to a message. It
+// stops at the first failure and returns it.
+func (b *Bot) dmCards(userID, label string, cards []*discordgo.MessageEmbed) error {
+	for _, chunk := range chunks(cards, maxCards) {
+		err := b.dm(userID, &discordgo.MessageSend{
+			Content:         label,
+			Embeds:          chunk,
+			AllowedMentions: &discordgo.MessageAllowedMentions{},
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// chunks splits cards into groups of at most size.
+func chunks(cards []*discordgo.MessageEmbed, size int) [][]*discordgo.MessageEmbed {
+	var out [][]*discordgo.MessageEmbed
+	for len(cards) > size {
+		out = append(out, cards[:size])
+		cards = cards[size:]
+	}
+	if len(cards) > 0 {
+		out = append(out, cards)
+	}
+	return out
 }
 
 // mentionBatch keeps a message of mentions well under Discord's limits
@@ -432,7 +518,8 @@ func episodeEmbed(r pick.Result, e pick.Episode) *discordgo.MessageEmbed {
 	}
 	var desc []string
 	if e.Name != "" {
-		desc = append(desc, "*"+escape(e.Name)+"*")
+		// Capped so 10 cards always fit Discord's 6000-character limit.
+		desc = append(desc, "*"+escape(truncate(e.Name, 120))+"*")
 	}
 	if !e.DateOnly {
 		desc = append(desc, fmt.Sprintf("Aired <t:%d:t>", e.AirsAt.Unix()))
