@@ -44,15 +44,20 @@ func buttonIDs(r groupReply) []string {
 
 func mustContain(t *testing.T, r groupReply, want string) {
 	t.Helper()
-	if !strings.Contains(r.Content, want) {
-		t.Errorf("want %q in %q", want, r.Content)
+	if got := replyText(r); !strings.Contains(got, want) {
+		t.Errorf("want %q in %q", want, got)
 	}
+}
+
+// replyText is a reply's content and embed as text.
+func replyText(r groupReply) string {
+	return strings.TrimSpace(r.Content + "\n" + embedText(r.Embed))
 }
 
 // family makes Nick's group "Family" and returns its ID as a string.
 func family(t *testing.T, tb *testBot) string {
 	t.Helper()
-	mustContain(t, tb.groupCommand(ctx, nick, cmd("create", "name", "  Family  ")), "Made **Family**")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("create", "name", "  Family  ")), "Made Family")
 	gs, _ := tb.store.GroupsOf(ctx, nick.ID)
 	if len(gs) != 1 {
 		t.Fatalf("groups: %+v", gs)
@@ -64,26 +69,24 @@ func family(t *testing.T, tb *testBot) string {
 func joinViaButton(t *testing.T, tb *testBot, by, who actor, gid string) {
 	t.Helper()
 	inv := tb.groupCommand(ctx, by, cmd("invite", "user", who.ID, "group", gid))
-	r := tb.groupButton(ctx, who, buttonIDs(inv)[0])
-	if !r.Update || !strings.Contains(r.Content, "joined") {
+	r := tb.groupButton(ctx, who, buttonIDs(inv)[0], inv.Embed)
+	if !r.Update || !strings.Contains(replyText(r), "joined") {
 		t.Fatalf("join: %+v", r)
 	}
 }
 
 func TestCreateAndList(t *testing.T) {
 	tb := newTestBot(t)
-	if r := tb.groupCommand(ctx, nick, cmd("create", "name", "   ")); !strings.Contains(r.Content, "1 to 50") {
-		t.Errorf("blank name: %q", r.Content)
-	}
-	if r := tb.groupCommand(ctx, nick, cmd("create", "name", strings.Repeat("x", 51))); !strings.Contains(r.Content, "1 to 50") {
-		t.Errorf("long name: %q", r.Content)
-	}
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("create", "name", "   ")), "1 to 50")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("create", "name", strings.Repeat("x", 51))), "1 to 50")
 	family(t, tb)
 	r := tb.groupCommand(ctx, nick, cmd("list"))
-	mustContain(t, r, "**Family** · owner · 1 member")
-	if r.Public {
-		t.Error("lists are private")
+	mustContain(t, r, "• **Family** · owner · 1 member")
+	if r.Public || r.Embed.Color != colorInfo {
+		t.Errorf("lists are private info cards: %+v", r)
 	}
+	tb.groupCommand(ctx, nick, cmd("use", "group", "Family"))
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("list")), "▶️ **Family** · owner · 1 member · active")
 	mustContain(t, tb.groupCommand(ctx, sam, cmd("list")), "not in any groups")
 }
 
@@ -95,38 +98,51 @@ func TestPersonalInviteFlow(t *testing.T) {
 	if !inv.Public || len(inv.Mentions) != 1 || inv.Mentions[0] != sam.ID {
 		t.Fatalf("an invite should be public and ping only Sam: %+v", inv)
 	}
-	mustContain(t, inv, "<@200>, **Nick** invited you to join **Family**")
+	if inv.Content != "<@200>" {
+		t.Errorf("the ping stays in the content: %q", inv.Content)
+	}
+	mustContain(t, inv, "<@100> invited <@200> to join **Family**")
+	mustContain(t, inv, "Members: 1 of 50")
+	mustContain(t, inv, "Expires: <t:")
+	mustContain(t, inv, "👥 Family")
 	ids := buttonIDs(inv)
 	if len(ids) != 2 || !strings.HasPrefix(ids[0], groupJoinPrefix) || !strings.HasPrefix(ids[1], groupDeclinePrefix) {
 		t.Fatalf("buttons: %v", ids)
 	}
 
-	if r := tb.groupButton(ctx, eve, ids[0]); r.Update || !strings.Contains(r.Content, "for someone else") {
+	if r := tb.groupButton(ctx, eve, ids[0], inv.Embed); r.Update || !strings.Contains(replyText(r), "for someone else") {
 		t.Errorf("Eve clicking Join: %+v", r)
 	}
-	r := tb.groupButton(ctx, sam, ids[0])
-	if !r.Update || r.Content != "✅ <@200> joined **Family**." || len(r.Components) != 0 {
+	r := tb.groupButton(ctx, sam, ids[0], inv.Embed)
+	if !r.Update || r.Content != "" || len(r.Components) != 0 || r.Embed.Color != colorSuccess {
 		t.Errorf("Sam clicking Join: %+v", r)
 	}
-	if r := tb.groupButton(ctx, sam, ids[0]); !r.Update || !strings.Contains(r.Content, "expired") {
+	mustContain(t, r, "Sam joined Family")
+	mustContain(t, r, "<@200> joined **Family**.")
+	mustContain(t, r, "Members: 2 of 50")
+	if strings.Contains(replyText(r), "Expires") {
+		t.Errorf("a joined invite doesn't expire: %q", replyText(r))
+	}
+	if r := tb.groupButton(ctx, sam, ids[0], inv.Embed); !r.Update || !strings.Contains(replyText(r), "expired") {
 		t.Errorf("clicking a used invite: %+v", r)
 	}
-	mustContain(t, tb.groupCommand(ctx, nick, cmd("members")), "• <@200>")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("members")), "Members (1): <@200>")
 }
 
 func TestDeclineInvite(t *testing.T) {
 	tb := newTestBot(t)
 	gid := family(t, tb)
-	ids := buttonIDs(tb.groupCommand(ctx, nick, cmd("invite", "user", sam.ID, "group", gid)))
+	inv := tb.groupCommand(ctx, nick, cmd("invite", "user", sam.ID, "group", gid))
+	ids := buttonIDs(inv)
 
-	if r := tb.groupButton(ctx, eve, ids[1]); r.Update {
+	if r := tb.groupButton(ctx, eve, ids[1], inv.Embed); r.Update {
 		t.Errorf("only Sam can decline: %+v", r)
 	}
-	r := tb.groupButton(ctx, sam, ids[1])
-	if !r.Update || r.Content != "<@200> declined the invite to **Family**." {
+	r := tb.groupButton(ctx, sam, ids[1], inv.Embed)
+	if !r.Update || r.Embed.Description != "<@200> declined the invite to **Family**." || r.Embed.Color != colorWarn {
 		t.Errorf("decline: %+v", r)
 	}
-	if r := tb.groupButton(ctx, sam, ids[0]); !strings.Contains(r.Content, "expired") {
+	if r := tb.groupButton(ctx, sam, ids[0], nil); !strings.Contains(replyText(r), "expired") {
 		t.Errorf("join after declining: %+v", r)
 	}
 }
@@ -134,9 +150,9 @@ func TestDeclineInvite(t *testing.T) {
 func TestInviteExpires(t *testing.T) {
 	tb := newTestBot(t)
 	gid := family(t, tb)
-	ids := buttonIDs(tb.groupCommand(ctx, nick, cmd("invite", "user", sam.ID, "group", gid)))
+	inv := tb.groupCommand(ctx, nick, cmd("invite", "user", sam.ID, "group", gid))
 	tb.at(inviteTTL + time.Minute)
-	if r := tb.groupButton(ctx, sam, ids[0]); !r.Update || !strings.Contains(r.Content, "expired") {
+	if r := tb.groupButton(ctx, sam, buttonIDs(inv)[0], inv.Embed); !r.Update || !strings.Contains(replyText(r), "expired") || r.Embed.Footer.Text != "👥 Family" {
 		t.Errorf("got %+v", r)
 	}
 }
@@ -148,8 +164,9 @@ func TestCodeInvite(t *testing.T) {
 	if r.Public || len(r.Mentions) != 0 {
 		t.Errorf("code invites are private: %+v", r)
 	}
-	start := strings.Index(r.Content, "`") + 1
-	code := r.Content[start : start+inviteCodeLen]
+	text := replyText(r)
+	start := strings.Index(text, "`") + 1
+	code := text[start : start+inviteCodeLen]
 	for _, c := range code {
 		if !strings.ContainsRune(inviteAlphabet, c) {
 			t.Fatalf("bad code %q", code)
@@ -157,7 +174,7 @@ func TestCodeInvite(t *testing.T) {
 	}
 
 	typed := strings.ToLower(code[:4]) + " " + strings.ToLower(code[4:])
-	mustContain(t, tb.groupCommand(ctx, sam, cmd("join", "code", typed)), "You joined **Family** (2 members)")
+	mustContain(t, tb.groupCommand(ctx, sam, cmd("join", "code", typed)), "You joined Family\nYou're one of 2 members")
 	mustContain(t, tb.groupCommand(ctx, sam, cmd("join", "code", code)), "already in **Family**")
 	mustContain(t, tb.groupCommand(ctx, eve, cmd("join", "code", "NOPE1234")), "expired or been used up")
 }
@@ -168,7 +185,7 @@ func TestInviteChecks(t *testing.T) {
 	joinViaButton(t, tb, nick, sam, gid)
 
 	mustContain(t, tb.groupCommand(ctx, sam, cmd("invite", "user", eve.ID)), "Only admins can invite")
-	mustContain(t, tb.groupCommand(ctx, nick, cmd("settings", "invites", storage.InvitesAnyone)), "any member can invite")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("settings", "invites", storage.InvitesAnyone)), "Invites: Any member can invite")
 	if r := tb.groupCommand(ctx, sam, cmd("invite", "user", eve.ID)); !r.Public {
 		t.Errorf("with invites: anyone, members can invite: %+v", r)
 	}
@@ -187,8 +204,8 @@ func TestChooseGroup(t *testing.T) {
 	tb.groupCommand(ctx, nick, cmd("create", "name", "Friends"))
 
 	mustContain(t, tb.groupCommand(ctx, nick, cmd("members")), "Pick one with the `group` option")
-	mustContain(t, tb.groupCommand(ctx, nick, cmd("members", "group", "friends")), "**Friends**")
-	mustContain(t, tb.groupCommand(ctx, nick, cmd("members", "group", gid)), "**Family**")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("members", "group", "friends")), "Who's in Friends")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("members", "group", gid)), "Who's in Family")
 	mustContain(t, tb.groupCommand(ctx, nick, cmd("members", "group", "Work")), "not in a group called **Work**")
 	mustContain(t, tb.groupCommand(ctx, sam, cmd("members", "group", gid)), "not in any groups")
 }
@@ -234,10 +251,10 @@ func TestOwnerOnlyCommands(t *testing.T) {
 	mustContain(t, tb.groupCommand(ctx, sam, cmd("transfer", "user", sam.ID)), "Only the owner")
 	mustContain(t, tb.groupCommand(ctx, sam, cmd("delete")), "Only the owner")
 
-	mustContain(t, tb.groupCommand(ctx, nick, cmd("rename", "name", "The Fam")), "**Family** is now **The Fam**")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("rename", "name", "The Fam")), "**Family** is now **The Fam**.\n👥 The Fam")
 	mustContain(t, tb.groupCommand(ctx, nick, cmd("transfer", "user", eve.ID)), "isn't in **The Fam**")
 	mustContain(t, tb.groupCommand(ctx, nick, cmd("transfer", "user", sam.ID)), "<@200> now owns **The Fam**")
-	mustContain(t, tb.groupCommand(ctx, nick, cmd("members")), "🛡️ <@100> (admin)")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("members")), "Owner: 👑 <@200>\nAdmins (1): 🛡️ <@100>")
 }
 
 func TestLeave(t *testing.T) {
@@ -246,11 +263,11 @@ func TestLeave(t *testing.T) {
 	joinViaButton(t, tb, nick, sam, gid)
 
 	mustContain(t, tb.groupCommand(ctx, nick, cmd("leave")), "/group transfer")
-	mustContain(t, tb.groupCommand(ctx, sam, cmd("leave")), "You left **Family**")
+	mustContain(t, tb.groupCommand(ctx, sam, cmd("leave")), "You left Family")
 
 	// Alone, the owner is offered deleting instead.
 	r := tb.groupCommand(ctx, nick, cmd("leave"))
-	mustContain(t, r, "Delete **Family**?")
+	mustContain(t, r, "Delete Family?")
 	if ids := buttonIDs(r); len(ids) != 2 || ids[0] != groupDeletePrefix+gid {
 		t.Errorf("buttons: %v", ids)
 	}
@@ -265,19 +282,20 @@ func TestDeleteFlow(t *testing.T) {
 	tb.store.Follow(ctx, scope, frieren.ID, sam.ID)
 
 	r := tb.groupCommand(ctx, nick, cmd("delete"))
-	mustContain(t, r, "Its 1 saved title and 1 follow go with it, for all 2 members")
-	if r.Public {
-		t.Error("the prompt is private")
+	mustContain(t, r, "Delete Family?")
+	mustContain(t, r, "Saved titles: 1\nFollows: 1\nMembers: 2")
+	if r.Public || r.Embed.Color != colorWarn {
+		t.Errorf("the prompt is a private warning: %+v", r)
 	}
 	ids := buttonIDs(r)
 
-	if r := tb.groupButton(ctx, nick, groupCancelID); !r.Update || !strings.Contains(r.Content, "Nothing was deleted") {
+	if r := tb.groupButton(ctx, nick, groupCancelID, r.Embed); !r.Update || !strings.Contains(replyText(r), "Nothing was deleted") {
 		t.Errorf("cancel: %+v", r)
 	}
-	if r := tb.groupButton(ctx, sam, ids[0]); !strings.Contains(r.Content, "Only the owner") {
+	if r := tb.groupButton(ctx, sam, ids[0], r.Embed); !strings.Contains(replyText(r), "Only the owner") {
 		t.Errorf("a member confirming: %+v", r)
 	}
-	if r := tb.groupButton(ctx, nick, ids[0]); !r.Update || r.Content != "🗑️ Deleted **Family**." {
+	if r := tb.groupButton(ctx, nick, ids[0], r.Embed); !r.Update || r.Embed.Title != "🗑️ Deleted Family" || r.Embed.Color != colorSuccess {
 		t.Errorf("delete: %+v", r)
 	}
 	mustContain(t, tb.groupCommand(ctx, sam, cmd("list")), "not in any groups")

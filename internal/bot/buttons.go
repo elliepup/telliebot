@@ -236,7 +236,7 @@ func (b *Bot) handleSeen(i *discordgo.InteractionCreate, l list, key string) {
 	wasSaved, err := b.store.MarkSeen(ctx, l.Scope, key, user.ID)
 	if err != nil {
 		slog.Error("mark seen", "id", key, "err", err)
-		b.ephemeral(i, "Couldn't mark that as seen. Try again?", nil)
+		b.ephemeral(i, labelEmbed(withHint(errorEmbed("Couldn't mark that as seen."), "Try again in a sec"), l), nil)
 		return
 	}
 
@@ -258,11 +258,11 @@ func (b *Bot) handleSeen(i *discordgo.InteractionCreate, l list, key string) {
 			Emoji:    &discordgo.ComponentEmoji{Name: "↩️"},
 		},
 	}}
-	msg := fmt.Sprintf("Marked **%s** as seen. It won't come up again.", escape(title))
+	msg := "It won't come up again."
 	if wasSaved {
-		msg += " (Also removed from your watchlist.)"
+		msg += " It's off your watchlist too."
 	}
-	b.ephemeral(i, msg, []discordgo.MessageComponent{undo})
+	b.ephemeral(i, labelEmbed(successEmbed("👁️ Marked "+title+" as seen", msg), l), []discordgo.MessageComponent{undo})
 }
 
 // handleUnseen undoes a Seen it click from the ephemeral Undo button.
@@ -275,12 +275,12 @@ func (b *Bot) handleUnseen(i *discordgo.InteractionCreate, l list, rest string) 
 	defer cancel()
 
 	scope := l.Scope
-	msg := ""
+	var e *discordgo.MessageEmbed
 	if err := b.store.UnmarkSeen(ctx, scope, key); err != nil {
 		slog.Error("unmark seen", "id", key, "err", err)
-		msg = "Couldn't undo that. Try again?"
+		e = withHint(errorEmbed("Couldn't undo that."), "Try again in a sec")
 	} else {
-		msg = fmt.Sprintf("↩️ Undone. **%s** can come up again.", escape(b.title(ctx, key)))
+		msg := "It can come up again."
 		if restore == "w" {
 			if err := b.store.AddToWatchlist(ctx, scope, key, userOf(i).ID); err != nil {
 				slog.Error("restore watchlist", "id", key, "err", err)
@@ -288,15 +288,9 @@ func (b *Bot) handleUnseen(i *discordgo.InteractionCreate, l list, rest string) 
 				msg += " It's back on your watchlist too."
 			}
 		}
+		e = successEmbed("↩️ Undid seen for "+b.title(ctx, key), msg)
 	}
-
-	err := b.s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseUpdateMessage,
-		Data: &discordgo.InteractionResponseData{Content: msg, Components: []discordgo.MessageComponent{}},
-	})
-	if err != nil {
-		slog.Error("respond to undo", "err", err)
-	}
+	b.updateEmbed(i, labelEmbed(e, l))
 }
 
 // handleSave adds a title to the watchlist and flips the button to Saved.
@@ -309,7 +303,7 @@ func (b *Bot) handleSave(i *discordgo.InteractionCreate, l list, key string) {
 
 	if err := b.store.AddToWatchlist(ctx, l.Scope, key, userOf(i).ID); err != nil {
 		slog.Error("add to watchlist", "id", key, "err", err)
-		b.ephemeral(i, "Couldn't save that. Try again?", nil)
+		b.ephemeral(i, labelEmbed(withHint(errorEmbed("Couldn't save that."), "Try again in a sec"), l), nil)
 		return
 	}
 
@@ -328,9 +322,9 @@ func (b *Bot) title(ctx context.Context, key string) string {
 }
 
 // ephemeral sends a follow-up only the clicking user can see.
-func (b *Bot) ephemeral(i *discordgo.InteractionCreate, content string, components []discordgo.MessageComponent) {
+func (b *Bot) ephemeral(i *discordgo.InteractionCreate, e *discordgo.MessageEmbed, components []discordgo.MessageComponent) {
 	_, err := b.s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
-		Content:    content,
+		Embeds:     embeds(e),
 		Flags:      discordgo.MessageFlagsEphemeral,
 		Components: components,
 	})

@@ -44,7 +44,7 @@ func (b *Bot) handleMore(i *discordgo.InteractionCreate, l list, key string) {
 	kind, _ := kindOfID(key)
 	rec, ok := b.sources[kind].(pick.Recommender)
 	if !ok {
-		b.ephemeral(i, "Can't look up similar titles for that one.", nil)
+		b.ephemeral(i, errorEmbed("Can't look up similar titles for that one."), nil)
 		return
 	}
 
@@ -65,15 +65,15 @@ func (b *Bot) handleMore(i *discordgo.InteractionCreate, l list, key string) {
 	res, err := rec.Similar(ctx, key, f)
 	if err != nil {
 		if errors.Is(err, pick.ErrNoResults) {
-			b.ephemeral(i, fmt.Sprintf("No recommendations like **%s** left that fit your filters. Try 🔄 Reroll?", escape(title)), nil)
+			b.ephemeral(i, withHint(warnEmbed("", fmt.Sprintf("No recommendations like **%s** left that fit your filters.", escape(title))), "Try 🔄 Reroll"), nil)
 			return
 		}
 		slog.Warn("similar failed", "id", key, "err", err)
-		msg, ok := rateLimitMessage(err)
-		if !ok {
-			msg = catalogErrorMessage
+		e := catalogErrorEmbed()
+		if msg, ok := rateLimitMessage(err); ok {
+			e = errorEmbed(msg)
 		}
-		b.ephemeral(i, msg, nil)
+		b.ephemeral(i, e, nil)
 		return
 	}
 	if err := b.store.SaveItem(ctx, res); err != nil {

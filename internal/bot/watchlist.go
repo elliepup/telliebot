@@ -58,8 +58,8 @@ func (b *Bot) renderWatchlist(ctx context.Context, i *discordgo.InteractionCreat
 	entries, total, err := b.store.Watchlist(ctx, l.Scope, pick.Kind(kind), watchlistPage)
 	if err != nil {
 		slog.Error("load watchlist", "err", err)
-		msg := "Couldn't load the watchlist. Try again in a sec."
-		b.s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg})
+		e := labelEmbed(withHint(errorEmbed("Couldn't load the watchlist."), "Try again in a sec"), l)
+		b.s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &note, Embeds: &[]*discordgo.MessageEmbed{e}})
 		return
 	}
 

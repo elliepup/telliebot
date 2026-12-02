@@ -59,12 +59,13 @@ func (b *Bot) ackEphemeral(i *discordgo.InteractionCreate) bool {
 	return true
 }
 
-// reply fills in an acknowledged interaction's response.
-func (b *Bot) reply(i *discordgo.InteractionCreate, content string, components []discordgo.MessageComponent) {
+// reply fills in an acknowledged interaction's response with an embed.
+func (b *Bot) reply(i *discordgo.InteractionCreate, e *discordgo.MessageEmbed, components []discordgo.MessageComponent) {
 	if components == nil {
 		components = []discordgo.MessageComponent{}
 	}
-	edit := &discordgo.WebhookEdit{Content: &content, Components: &components}
+	content, es := "", embeds(e)
+	edit := &discordgo.WebhookEdit{Content: &content, Embeds: &es, Components: &components}
 	if _, err := b.s.InteractionResponseEdit(i.Interaction, edit); err != nil {
 		slog.Error("edit interaction response", "err", err)
 	}
@@ -77,23 +78,19 @@ func (b *Bot) handleFollow(i *discordgo.InteractionCreate, l list, key string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	msg, comps := b.follow(ctx, i, l, key)
-	b.reply(i, msg, comps)
+	e, comps := b.follow(ctx, i, l, key)
+	b.reply(i, labelEmbed(e, l), comps)
 }
 
-func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list, key string) (string, []discordgo.MessageComponent) {
+func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list, key string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
 	if _, ok := b.airingSource(key); !ok {
-		return "Pick a show or anime from the list as you type.", nil
+		return withHint(errorEmbed("Only shows and anime can be followed."), "Pick one from the list as you type"), nil
 	}
 	item, err := b.item(ctx, key)
 	if err != nil {
 		slog.Warn("look up title to follow", "id", key, "err", err)
-		if msg, ok := rateLimitMessage(err); ok {
-			return msg, nil
-		}
-		return "Couldn't find that title. Try picking it from the list again?", nil
+		return lookupErrorEmbed(err), nil
 	}
-	name := escape(item.Title)
 
 	// Look the schedule up now, unless it's fresh, so the reply can say when
 	// the next episode is and a finished show isn't followed.
@@ -111,20 +108,20 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 		}
 	}
 	if ended {
-		return fmt.Sprintf("**%s** has finished airing, so there's nothing to follow.", name), nil
+		return warnEmbed("", fmt.Sprintf("**%s** has finished airing, so there's nothing to follow.", escape(item.Title))), nil
 	}
 
 	scope, user := l.Scope, userOf(i)
 	added, err := b.store.Follow(ctx, scope, key, user.ID)
 	if err != nil {
 		slog.Error("follow", "id", key, "err", err)
-		return "Couldn't follow that. Try again?", nil
+		return withHint(errorEmbed("Couldn't follow that."), "Try again in a sec"), nil
 	}
 
 	// Group pings go by DM, since a group's members can be anywhere.
-	where := "I'll DM you"
+	where := "By DM"
 	if l.isGroup() {
-		where = fmt.Sprintf("For **%s**, I'll DM you", escape(l.Name))
+		where = "By DM, to each follower in the group"
 	} else if i.GuildID != "" {
 		if set, err := b.store.SetChannelIfUnset(ctx, scope, i.ChannelID); err != nil {
 			slog.Warn("set default channel", "err", err)
@@ -136,22 +133,27 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 			slog.Warn("load settings", "err", err)
 		}
 		if st.ChannelID != "" {
-			where = fmt.Sprintf("You'll be pinged in <#%s>", st.ChannelID)
+			where = "<#" + st.ChannelID + ">"
 		} else {
-			where = "You'll be pinged (once a channel is set with `/notifications`)"
+			where = "In a channel, once one is set with `/notifications`"
 		}
 	}
 
-	var lines []string
-	if added {
-		lines = append(lines, fmt.Sprintf("🔔 %s when new episodes of **%s** air.", where, name))
-	} else {
-		lines = append(lines, fmt.Sprintf("🔔 You're already following **%s**.", name))
+	e := successEmbed("🔔 Following "+item.Title, "You'll be pinged when new episodes air.")
+	if !added {
+		e = infoEmbed("🔔 Already following "+item.Title, "You were already getting pings for this one.")
 	}
-	if next, ok := b.nextEpisode(ctx, scope, key); ok {
-		lines = append(lines, "Next up: "+episodeWhen(next, b.location(ctx, scope)))
-	} else {
-		lines = append(lines, "No date for the next episode yet. I'll keep checking.")
+	e.URL = item.URL
+	if item.ImageURL != "" {
+		e.Thumbnail = &discordgo.MessageEmbedThumbnail{URL: item.ImageURL}
+	}
+	next := "No date yet. I'll keep checking."
+	if ep, ok := b.nextEpisode(ctx, scope, key); ok {
+		next = episodeWhen(ep, b.location(ctx, scope))
+	}
+	e.Fields = []*discordgo.MessageEmbedField{
+		field("Next up", next, false),
+		field("Pings", where, false),
 	}
 	unfollow := discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 		discordgo.Button{
@@ -161,7 +163,7 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 			Emoji:    &discordgo.ComponentEmoji{Name: "🔕"},
 		},
 	}}
-	return strings.Join(lines, "\n"), []discordgo.MessageComponent{unfollow}
+	return e, []discordgo.MessageComponent{unfollow}
 }
 
 // nextEpisode returns the soonest unaired episode of a title, if known.
@@ -205,14 +207,7 @@ func episodeWhen(e pick.Episode, loc *time.Location) string {
 func (b *Bot) handleUnfollowButton(i *discordgo.InteractionCreate, l list, key string) {
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	msg := b.unfollow(ctx, i, l, key)
-	err := b.s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseUpdateMessage,
-		Data: &discordgo.InteractionResponseData{Content: msg, Components: []discordgo.MessageComponent{}},
-	})
-	if err != nil {
-		slog.Error("respond to unfollow", "err", err)
-	}
+	b.updateEmbed(i, labelEmbed(b.unfollow(ctx, i, l, key), l))
 }
 
 // handleUnfollowCommand runs /unfollow.
@@ -222,19 +217,19 @@ func (b *Bot) handleUnfollowCommand(i *discordgo.InteractionCreate, l list, key 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	b.reply(i, b.unfollow(ctx, i, l, key), nil)
+	b.reply(i, labelEmbed(b.unfollow(ctx, i, l, key), l), nil)
 }
 
-func (b *Bot) unfollow(ctx context.Context, i *discordgo.InteractionCreate, l list, key string) string {
+func (b *Bot) unfollow(ctx context.Context, i *discordgo.InteractionCreate, l list, key string) *discordgo.MessageEmbed {
 	removed, err := b.store.Unfollow(ctx, l.Scope, key, userOf(i).ID)
 	if err != nil {
 		slog.Error("unfollow", "id", key, "err", err)
-		return "Couldn't unfollow that. Try again?"
+		return withHint(errorEmbed("Couldn't unfollow that."), "Try again in a sec")
 	}
 	if !removed {
-		return "You weren't following that here."
+		return withHint(errorEmbed("You weren't following that here."), "/unfollow suggests the titles you follow")
 	}
-	return fmt.Sprintf("🔕 Unfollowed **%s**.", escape(b.title(ctx, key)))
+	return successEmbed("🔕 Unfollowed "+b.title(ctx, key), "No more pings for this one.")
 }
 
 // handleSchedule shows what's airing this week among titles followed here.
@@ -253,7 +248,7 @@ func (b *Bot) handleSchedule(i *discordgo.InteractionCreate, l list) {
 	}
 	if err != nil {
 		slog.Error("load schedule", "err", err)
-		b.reply(i, "Couldn't load the schedule. Try again in a sec.", nil)
+		b.reply(i, labelEmbed(withHint(errorEmbed("Couldn't load the schedule."), "Try again in a sec"), l), nil)
 		return
 	}
 	embed := scheduleEmbed(followed, eps, now, b.location(ctx, scope))
@@ -334,7 +329,7 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 			continue
 		}
 		if _, err := time.LoadLocation(tz); err != nil || tz == "" || tz == "Local" {
-			b.reply(i, fmt.Sprintf("I don't know the time zone %q, so nothing was changed. Pick one from the list, like `America/New_York`.", tz), nil)
+			b.reply(i, withHint(errorEmbed(fmt.Sprintf("I don't know the time zone %q, so nothing was changed.", tz)), "Pick one from the list, like America/New_York"), nil)
 			return
 		}
 	}
@@ -350,7 +345,7 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 			ch := o.ChannelValue(nil)
 			if err := b.store.SetChannel(ctx, scope, ch.ID); err != nil {
 				slog.Error("set channel", "err", err)
-				b.reply(i, "Couldn't save that. Try again?", nil)
+				b.reply(i, withHint(errorEmbed("Couldn't save that."), "Try again in a sec"), nil)
 				return
 			}
 		case "timezone":
@@ -360,7 +355,7 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 			}
 			if err := b.store.SetTimezone(ctx, scope, tz); err != nil {
 				slog.Error("set timezone", "err", err)
-				b.reply(i, "Couldn't save that. Try again?", nil)
+				b.reply(i, withHint(errorEmbed("Couldn't save that."), "Try again in a sec"), nil)
 				return
 			}
 		}
@@ -369,16 +364,17 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 	st, err := b.store.Settings(ctx, scope)
 	if err != nil {
 		slog.Error("load settings", "err", err)
-		b.reply(i, "Couldn't load the settings. Try again?", nil)
+		b.reply(i, withHint(errorEmbed("Couldn't load the settings."), "Try again in a sec"), nil)
 		return
 	}
-	b.reply(i, strings.Join(append(notes, settingsText(st, i.GuildID != "")), "\n"), nil)
+	b.reply(i, settingsEmbed(st, i.GuildID != "", notes), nil)
 }
 
-func settingsText(st storage.Settings, inGuild bool) string {
-	where := "DMs"
+// settingsEmbed shows where new-episode pings go and the time zone.
+func settingsEmbed(st storage.Settings, inGuild bool, notes []string) *discordgo.MessageEmbed {
+	where := "By DM"
 	if inGuild {
-		where = "not set yet (the first 🔔 Follow picks the channel it's used in)"
+		where = "Not set yet: the first 🔔 Follow picks the channel it's used in"
 		if st.ChannelID != "" {
 			where = "<#" + st.ChannelID + ">"
 		}
@@ -387,7 +383,12 @@ func settingsText(st storage.Settings, inGuild bool) string {
 	if tz == "" {
 		tz = "UTC"
 	}
-	return fmt.Sprintf("🔔 **New-episode notifications**\nPosted in: %s\nTime zone: %s (shows that only have an air date are announced at noon here)", where, tz)
+	e := infoEmbed("🔔 New-episode notifications", strings.Join(notes, "\n"))
+	e.Fields = []*discordgo.MessageEmbedField{
+		field("Channel", where, true),
+		field("Time zone", tz, true),
+	}
+	return addFooter(e, "Shows that only have an air date are announced at noon in this time zone")
 }
 
 // commonZones are offered by /notifications timezone autocomplete. Any

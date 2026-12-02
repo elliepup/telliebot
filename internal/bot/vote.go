@@ -328,11 +328,11 @@ func (b *Bot) handleVoteCommand(i *discordgo.InteractionCreate, req request, l l
 	}
 	if err != nil {
 		slog.Warn("build vote", "request", req, "err", err)
-		msg := errorMessage(err, req)
+		e := pickErrorEmbed(err, req)
 		if errors.Is(err, errNotEnoughOptions) {
-			msg = "Couldn't find at least 2 different options for that. Try a different mood or loosen the filters?"
+			e = withHint(warnEmbed("", "Couldn't find at least 2 different options for that."), "Try a different mood, or loosen the filters")
 		}
-		b.s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg})
+		b.s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Embeds: &[]*discordgo.MessageEmbed{labelEmbed(e, l)}})
 		return
 	}
 
@@ -421,13 +421,7 @@ func (b *Bot) dropVote(id string) {
 
 // replyEphemeral answers a component click with a message only the clicker sees.
 func (b *Bot) replyEphemeral(i *discordgo.InteractionCreate, msg string) {
-	err := b.s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{Content: msg, Flags: discordgo.MessageFlagsEphemeral},
-	})
-	if err != nil {
-		slog.Error("ephemeral reply", "err", err)
-	}
+	b.replyEmbed(i, warnEmbed("", msg))
 }
 
 // updateMessage answers a component click by rewriting the message it's on.

@@ -122,7 +122,7 @@ func TestResolveList(t *testing.T) {
 		t.Error("Eve isn't in Family")
 	}
 
-	mustContain(t, tb.groupCommand(ctx, sam, cmd("use", "group", gid)), "active list is now **Family**")
+	mustContain(t, tb.groupCommand(ctx, sam, cmd("use", "group", gid)), "Now using Family")
 	if l, _ := tb.resolveList(ctx, i, ""); l.Name != "Family" {
 		t.Errorf("active list: %+v", l)
 	}
@@ -167,12 +167,12 @@ func TestGroupUseDefault(t *testing.T) {
 	tb := newTestBot(t)
 	gid := family(t, tb)
 	tb.groupCommand(ctx, nick, cmd("use", "group", gid))
-	mustContain(t, tb.groupCommand(ctx, nick, cmd("use", "group", defaultListValue)), "back to the list where you are")
+	mustContain(t, tb.groupCommand(ctx, nick, cmd("use", "group", defaultListValue)), "Back to the list where you are")
 	if got, _ := tb.store.ActiveList(ctx, nick.ID); got != "" {
 		t.Errorf("active list: %q", got)
 	}
 	// Anyone can go back to the default, even without groups.
-	mustContain(t, tb.groupCommand(ctx, eve, cmd("use", "group", defaultListValue)), "back to the list")
+	mustContain(t, tb.groupCommand(ctx, eve, cmd("use", "group", defaultListValue)), "Back to the list")
 	mustContain(t, tb.groupCommand(ctx, eve, cmd("use", "group", gid)), "not in any groups")
 }
 
