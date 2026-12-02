@@ -205,6 +205,8 @@ func (b *Bot) groupCommand(ctx context.Context, a actor, args groupArgs) groupRe
 		return b.groupJoinByCode(ctx, a, args.str("code"))
 	case "list":
 		return b.groupList(ctx, a)
+	case "use":
+		return b.groupUse(ctx, a, args.str("group"))
 	}
 
 	m, reply, ok := b.chooseGroup(ctx, a, args.str("group"))
@@ -462,18 +464,41 @@ func (b *Bot) groupRole(ctx context.Context, a actor, m storage.Membership, args
 }
 
 func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args groupArgs) groupReply {
-	if policy := args.str("invites"); policy != "" {
-		if !canManage(m.Role) {
-			return private("Only admins can change **%s**'s settings.", escape(m.Name))
+	tz, hasTZ := args.opts["timezone"]
+	if (args.str("invites") != "" || hasTZ) && !canManage(m.Role) {
+		return private("Only admins can change **%s**'s settings.", escape(m.Name))
+	}
+	scope := storage.GroupScope(m.ID)
+	if hasTZ {
+		// Check it before saving anything, so a typo changes nothing.
+		zone := strings.TrimSpace(tz.StringValue())
+		if strings.EqualFold(zone, "UTC") {
+			zone = ""
+		} else if _, err := time.LoadLocation(zone); err != nil || zone == "" || zone == "Local" {
+			return private("I don't know the time zone %q, so nothing was changed. Pick one from the list, like `America/New_York`.", zone)
 		}
+		if err := b.store.SetTimezone(ctx, scope, zone); err != nil {
+			slog.Error("set timezone", "err", err)
+			return private(groupErrorMessage)
+		}
+	}
+	if policy := args.str("invites"); policy != "" {
 		if err := b.store.SetInvitePolicy(ctx, m.ID, policy); err != nil {
 			slog.Error("set invite policy", "err", err)
 			return private(groupErrorMessage)
 		}
 		m.Invites = policy
 	}
-	return private("⚙️ **%s**\nOwner: <@%s>\nMembers: %d of %d\nInvites: %s",
-		escape(m.Name), m.OwnerID, m.Members, storage.MaxMembers, policyLabel(m.Invites))
+	st, err := b.store.Settings(ctx, scope)
+	if err != nil {
+		slog.Warn("load settings", "err", err)
+	}
+	zone := st.Timezone
+	if zone == "" {
+		zone = "UTC"
+	}
+	return private("⚙️ **%s**\nOwner: <@%s>\nMembers: %d of %d\nInvites: %s\nTime zone: %s (shows that only have an air date are announced at noon here)\nNew-episode pings: by DM to each follower",
+		escape(m.Name), m.OwnerID, m.Members, storage.MaxMembers, policyLabel(m.Invites), zone)
 }
 
 func (b *Bot) groupRename(ctx context.Context, m storage.Membership, args groupArgs) groupReply {
@@ -541,6 +566,27 @@ func (b *Bot) groupList(ctx context.Context, a actor) groupReply {
 		lines = append(lines, fmt.Sprintf("• **%s** · %s · %s", escape(g.Name), roleLabel(g.Role), plural(g.Members, "member")))
 	}
 	return private("%s", strings.Join(lines, "\n"))
+}
+
+// groupUse sets the user's active list: a group, or the default.
+func (b *Bot) groupUse(ctx context.Context, a actor, value string) groupReply {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.EqualFold(value, defaultListValue) {
+		if err := b.store.SetActiveList(ctx, a.ID, ""); err != nil {
+			slog.Error("set active list", "err", err)
+			return private(groupErrorMessage)
+		}
+		return private("Your active list is back to the list where you are: the server's in a server, your own in DMs.")
+	}
+	m, reply, ok := b.chooseGroup(ctx, a, value)
+	if !ok {
+		return reply
+	}
+	if err := b.store.SetActiveList(ctx, a.ID, storage.GroupScope(m.ID)); err != nil {
+		slog.Error("set active list", "err", err)
+		return private(groupErrorMessage)
+	}
+	return private("👥 Your active list is now **%s**, everywhere. `/pick`, `/vote`, `/watchlist`, `/follow`, `/schedule`, and `/search` use it unless you choose another with their `list` option.", escape(m.Name))
 }
 
 // groupButton handles a click on an invite or delete-confirmation button.
@@ -667,6 +713,7 @@ func groupCommandDef() *discordgo.ApplicationCommand {
 					{Name: "Only admins", Value: storage.InvitesAdmins},
 					{Name: "Any member", Value: storage.InvitesAnyone},
 				}},
+				{Type: str, Name: "timezone", Description: "The group's time zone, for shows that only have an air date", Autocomplete: true},
 			}},
 			{Type: sub, Name: "rename", Description: "Rename a group (owner only)", Options: []*discordgo.ApplicationCommandOption{nameOpt, groupOpt()}},
 			{Type: sub, Name: "transfer", Description: "Hand a group to another member (owner only)", Options: []*discordgo.ApplicationCommandOption{
@@ -674,6 +721,9 @@ func groupCommandDef() *discordgo.ApplicationCommand {
 			}},
 			{Type: sub, Name: "delete", Description: "Delete a group and its lists (owner only)", Options: []*discordgo.ApplicationCommandOption{groupOpt()}},
 			{Type: sub, Name: "list", Description: "See the groups you're in"},
+			{Type: sub, Name: "use", Description: "Choose your active list: a group's, or the one where you are", Options: []*discordgo.ApplicationCommandOption{
+				{Type: str, Name: "group", Description: "A group, or \"This server's list\" / \"Your own list\"", Required: true, Autocomplete: true},
+			}},
 		},
 	}
 }

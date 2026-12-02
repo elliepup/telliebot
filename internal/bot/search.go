@@ -219,7 +219,7 @@ func (b *Bot) item(ctx context.Context, key string) (pick.Result, error) {
 
 // handleSearch shows a title's card from /search. value is a title ID when
 // a suggestion was picked, otherwise whatever was typed.
-func (b *Bot) handleSearch(i *discordgo.InteractionCreate, value string) {
+func (b *Bot) handleSearch(i *discordgo.InteractionCreate, l list, value string) {
 	if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource) {
 		return
 	}
@@ -250,18 +250,18 @@ func (b *Bot) handleSearch(i *discordgo.InteractionCreate, value string) {
 		return
 	}
 
-	saved, err := b.store.InWatchlist(ctx, scopeOf(i), res.ID)
+	saved, err := b.store.InWatchlist(ctx, l.Scope, res.ID)
 	if err != nil {
 		slog.Warn("check watchlist", "err", err)
 	}
-	components := []discordgo.MessageComponent{discordgo.ActionsRow{Components: resultButtons(res, saved)}}
+	components := []discordgo.MessageComponent{discordgo.ActionsRow{Components: resultButtons(res, saved, l.Token)}}
 	if res.Ongoing {
-		components = append(components, followRow(res))
+		components = append(components, followRow(res, l.Token))
 	}
-	content := ""
+	content := l.Note
 	edit := &discordgo.WebhookEdit{
 		Content:    &content,
-		Embeds:     &[]*discordgo.MessageEmbed{searchEmbed(res)},
+		Embeds:     &[]*discordgo.MessageEmbed{labelEmbed(searchEmbed(res), l)},
 		Components: &components,
 	}
 	if _, err := b.s.InteractionResponseEdit(i.Interaction, edit); err != nil {

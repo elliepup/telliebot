@@ -344,6 +344,9 @@ func (s *Store) RemoveMember(ctx context.Context, groupID int64, userID string) 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM follows WHERE scope = ? AND user_id = ?`, GroupScope(groupID), userID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE user_prefs SET active_scope = '' WHERE user_id = ? AND active_scope = ?`, userID, GroupScope(groupID)); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -446,5 +449,27 @@ func (s *Store) DeleteGroup(ctx context.Context, groupID int64) error {
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE user_prefs SET active_scope = '' WHERE active_scope = ?`, scope); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// ActiveList returns the scope a user has made their active list, or ""
+// for the default (the list where they are).
+func (s *Store) ActiveList(ctx context.Context, userID string) (string, error) {
+	var scope string
+	err := s.db.QueryRowContext(ctx, `SELECT active_scope FROM user_prefs WHERE user_id = ?`, userID).Scan(&scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return scope, err
+}
+
+// SetActiveList sets a user's active list; "" goes back to the default.
+func (s *Store) SetActiveList(ctx context.Context, userID, scope string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO user_prefs (user_id, active_scope) VALUES (?, ?)
+		ON CONFLICT (user_id) DO UPDATE SET active_scope = excluded.active_scope`, userID, scope)
+	return err
 }

@@ -25,12 +25,12 @@ const (
 
 // followRow is the extra row under a pick of an ongoing series. It's a row
 // of its own because the main row can already be full.
-func followRow(res pick.Result) discordgo.ActionsRow {
+func followRow(res pick.Result, tok string) discordgo.ActionsRow {
 	return discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 		discordgo.Button{
 			Label:    "Follow new episodes",
 			Style:    discordgo.SecondaryButton,
-			CustomID: followPrefix + res.ID,
+			CustomID: withList(followPrefix, tok, res.ID),
 			Emoji:    &discordgo.ComponentEmoji{Name: "🔔"},
 		},
 	}}
@@ -40,7 +40,7 @@ func followRow(res pick.Result) discordgo.ActionsRow {
 func pickComponents(req request, res *pick.Result, saved bool) []discordgo.MessageComponent {
 	rows := []discordgo.MessageComponent{buttonRow(req, res, saved)}
 	if res != nil && res.Ongoing {
-		rows = append(rows, followRow(*res))
+		rows = append(rows, followRow(*res, req.List))
 	}
 	return rows
 }
@@ -71,17 +71,17 @@ func (b *Bot) reply(i *discordgo.InteractionCreate, content string, components [
 }
 
 // handleFollow follows a title for the user, from the 🔔 button or /follow.
-func (b *Bot) handleFollow(i *discordgo.InteractionCreate, key string) {
+func (b *Bot) handleFollow(i *discordgo.InteractionCreate, l list, key string) {
 	if !b.ackEphemeral(i) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	msg, comps := b.follow(ctx, i, key)
+	msg, comps := b.follow(ctx, i, l, key)
 	b.reply(i, msg, comps)
 }
 
-func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, key string) (string, []discordgo.MessageComponent) {
+func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list, key string) (string, []discordgo.MessageComponent) {
 	if _, ok := b.airingSource(key); !ok {
 		return "Pick a show or anime from the list as you type.", nil
 	}
@@ -114,15 +114,18 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, key st
 		return fmt.Sprintf("**%s** has finished airing, so there's nothing to follow.", name), nil
 	}
 
-	scope, user := scopeOf(i), userOf(i)
+	scope, user := l.Scope, userOf(i)
 	added, err := b.store.Follow(ctx, scope, key, user.ID)
 	if err != nil {
 		slog.Error("follow", "id", key, "err", err)
 		return "Couldn't follow that. Try again?", nil
 	}
 
+	// Group pings go by DM, since a group's members can be anywhere.
 	where := "I'll DM you"
-	if i.GuildID != "" {
+	if l.isGroup() {
+		where = fmt.Sprintf("For **%s**, I'll DM you", escape(l.Name))
+	} else if i.GuildID != "" {
 		if set, err := b.store.SetChannelIfUnset(ctx, scope, i.ChannelID); err != nil {
 			slog.Warn("set default channel", "err", err)
 		} else if set {
@@ -154,7 +157,7 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, key st
 		discordgo.Button{
 			Label:    "Unfollow",
 			Style:    discordgo.SecondaryButton,
-			CustomID: unfollowPrefix + key,
+			CustomID: withList(unfollowPrefix, l.Token, key),
 			Emoji:    &discordgo.ComponentEmoji{Name: "🔕"},
 		},
 	}}
@@ -199,10 +202,10 @@ func episodeWhen(e pick.Episode, loc *time.Location) string {
 }
 
 // handleUnfollowButton unfollows from the button under a follow reply.
-func (b *Bot) handleUnfollowButton(i *discordgo.InteractionCreate, key string) {
+func (b *Bot) handleUnfollowButton(i *discordgo.InteractionCreate, l list, key string) {
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	msg := b.unfollow(ctx, i, key)
+	msg := b.unfollow(ctx, i, l, key)
 	err := b.s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseUpdateMessage,
 		Data: &discordgo.InteractionResponseData{Content: msg, Components: []discordgo.MessageComponent{}},
@@ -213,17 +216,17 @@ func (b *Bot) handleUnfollowButton(i *discordgo.InteractionCreate, key string) {
 }
 
 // handleUnfollowCommand runs /unfollow.
-func (b *Bot) handleUnfollowCommand(i *discordgo.InteractionCreate, key string) {
+func (b *Bot) handleUnfollowCommand(i *discordgo.InteractionCreate, l list, key string) {
 	if !b.ackEphemeral(i) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	b.reply(i, b.unfollow(ctx, i, key), nil)
+	b.reply(i, b.unfollow(ctx, i, l, key), nil)
 }
 
-func (b *Bot) unfollow(ctx context.Context, i *discordgo.InteractionCreate, key string) string {
-	removed, err := b.store.Unfollow(ctx, scopeOf(i), key, userOf(i).ID)
+func (b *Bot) unfollow(ctx context.Context, i *discordgo.InteractionCreate, l list, key string) string {
+	removed, err := b.store.Unfollow(ctx, l.Scope, key, userOf(i).ID)
 	if err != nil {
 		slog.Error("unfollow", "id", key, "err", err)
 		return "Couldn't unfollow that. Try again?"
@@ -235,14 +238,14 @@ func (b *Bot) unfollow(ctx context.Context, i *discordgo.InteractionCreate, key 
 }
 
 // handleSchedule shows what's airing this week among titles followed here.
-func (b *Bot) handleSchedule(i *discordgo.InteractionCreate) {
+func (b *Bot) handleSchedule(i *discordgo.InteractionCreate, l list) {
 	if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
 
-	scope, now := scopeOf(i), b.now()
+	scope, now := l.Scope, b.now()
 	followed, err := b.store.Followed(ctx, scope, "")
 	var eps []storage.Scheduled
 	if err == nil {
@@ -254,7 +257,10 @@ func (b *Bot) handleSchedule(i *discordgo.InteractionCreate) {
 		return
 	}
 	embed := scheduleEmbed(followed, eps, now, b.location(ctx, scope))
-	edit := &discordgo.WebhookEdit{Embeds: &[]*discordgo.MessageEmbed{embed}}
+	if l.isGroup() {
+		embed.Title = "📅 Coming up this week for " + l.Name
+	}
+	edit := &discordgo.WebhookEdit{Content: &l.Note, Embeds: &[]*discordgo.MessageEmbed{embed}}
 	if _, err := b.s.InteractionResponseEdit(i.Interaction, edit); err != nil {
 		slog.Error("render schedule", "err", err)
 	}
@@ -470,24 +476,38 @@ func (b *Bot) onAutocomplete(i *discordgo.InteractionCreate) {
 	}
 	typed := focused.StringValue()
 
+	// The list the command is for, so suggestions come from that list.
+	l := func() list {
+		l, deny := b.resolveList(ctx, i, stringOption(data.Options, "list"))
+		if deny != "" {
+			return defaultList(i)
+		}
+		return l
+	}
+
 	var choices []*discordgo.ApplicationCommandOptionChoice
-	switch data.Name {
-	case "group":
+	switch {
+	case focused.Name == "list":
+		choices = b.listChoices(ctx, i, typed)
+	case focused.Name == "timezone":
+		choices = zoneChoices(typed)
+	case data.Name == "group":
 		choices = b.groupChoices(ctx, userOf(i).ID, typed)
-	case "follow":
-		rs := matching(b.followCandidates(ctx, scopeOf(i)), typed)
+		if len(data.Options) > 0 && data.Options[0].Name == "use" {
+			choices = b.listChoices(ctx, i, typed)
+		}
+	case data.Name == "follow":
+		rs := matching(b.followCandidates(ctx, l().Scope), typed)
 		rs = append(rs, b.searchTitles(ctx, typed, b.airingKinds(), autocompleteTimeout)...)
 		choices = titleChoices(rs)
-	case "unfollow":
-		mine, err := b.store.Followed(ctx, scopeOf(i), userOf(i).ID)
+	case data.Name == "unfollow":
+		mine, err := b.store.Followed(ctx, l().Scope, userOf(i).ID)
 		if err != nil {
 			slog.Warn("autocomplete follows", "err", err)
 		}
 		choices = titleChoices(matching(mine, typed))
-	case "search":
+	case data.Name == "search":
 		choices = titleChoices(b.searchTitles(ctx, typed, b.kinds, autocompleteTimeout))
-	case "notifications":
-		choices = zoneChoices(typed)
 	}
 	if choices == nil {
 		choices = []*discordgo.ApplicationCommandOptionChoice{}

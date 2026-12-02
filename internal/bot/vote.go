@@ -229,12 +229,12 @@ func (v *vote) finalView(intN func(int) int) (string, []*discordgo.MessageEmbed,
 	// Winner: Seen it, Save, Trailer. There's no Reroll button, so Seen it
 	// just marks the title without replacing the message.
 	winRow := []discordgo.MessageComponent{
-		discordgo.Button{Label: "Seen it", Style: discordgo.SecondaryButton, CustomID: seenPrefix + w.ID, Emoji: &discordgo.ComponentEmoji{Name: "👁️"}},
+		discordgo.Button{Label: "Seen it", Style: discordgo.SecondaryButton, CustomID: withList(seenPrefix, v.req.List, w.ID), Emoji: &discordgo.ComponentEmoji{Name: "👁️"}},
 	}
 	if saved {
-		winRow = append(winRow, savedButton(w.ID))
+		winRow = append(winRow, savedButton(w.ID, v.req.List))
 	} else {
-		winRow = append(winRow, discordgo.Button{Label: "Save", Style: discordgo.SecondaryButton, CustomID: savePrefix + w.ID, Emoji: &discordgo.ComponentEmoji{Name: "⭐"}})
+		winRow = append(winRow, discordgo.Button{Label: "Save", Style: discordgo.SecondaryButton, CustomID: withList(savePrefix, v.req.List, w.ID), Emoji: &discordgo.ComponentEmoji{Name: "⭐"}})
 	}
 	if w.TrailerURL != "" {
 		winRow = append(winRow, discordgo.Button{Label: "Trailer", Style: discordgo.LinkButton, URL: w.TrailerURL, Emoji: &discordgo.ComponentEmoji{Name: "▶️"}})
@@ -251,7 +251,7 @@ func (v *vote) finalView(intN func(int) int) (string, []*discordgo.MessageEmbed,
 			others = append(others, discordgo.Button{
 				Label:    "Save " + numberEmoji[n],
 				Style:    discordgo.SecondaryButton,
-				CustomID: savePrefix + r.ID,
+				CustomID: withList(savePrefix, v.req.List, r.ID),
 			})
 		}
 		components = append(components, discordgo.ActionsRow{Components: others})
@@ -310,7 +310,7 @@ func newVoteID() string {
 
 // --- Discord handlers ---
 
-func (b *Bot) handleVoteCommand(i *discordgo.InteractionCreate, req request, count int, timerKey string) {
+func (b *Bot) handleVoteCommand(i *discordgo.InteractionCreate, req request, l list, count int, timerKey string) {
 	if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource) {
 		return
 	}
@@ -321,7 +321,7 @@ func (b *Bot) handleVoteCommand(i *discordgo.InteractionCreate, req request, cou
 	if !ok {
 		m = mood.Surprise
 	}
-	scope := scopeOf(i)
+	scope := l.Scope
 	options, err := b.chooseN(ctx, scope, req, m, count)
 	if err == nil && len(options) < minVoteOptions {
 		err = errNotEnoughOptions

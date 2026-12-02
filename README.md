@@ -112,17 +112,29 @@ other animation is kept. Show picks also skip kids', news, reality, soap, and ta
 ### Groups
 
 A group is a set of people who watch together, like a family or friends spread across servers.
-Groups work in any server the bot is in and in DMs. (Group watchlists and notifications are coming;
-see [#22](https://github.com/elliepup/telliebot/issues/22).)
+Each group has its own watchlist, seen list, and followed shows, and works in any server the bot
+is in and in DMs.
+
+**Using a group's list**
+
+- `/group use group:` makes a group your **active list**, everywhere. `/pick`, `/vote`,
+  `/watchlist`, `/follow`, `/unfollow`, `/schedule`, and `/search` then use it. Choose "This
+  server's list" (or "Your own list" in DMs) to go back
+- Those commands also take a `list:` option, to use another list just once
+- Cards show which group they're for in the footer, and their buttons keep acting on that group's
+  list whoever clicks them. People outside the group get a private "you're not in that group"
+- New-episode pings for a group go to each follower by DM
+
+**Managing groups**
 
 - `/group create name:` makes a group, with you as the owner
 - `/group invite user:` posts an invite with **Join** and **Decline** buttons that only that person
   can use. Leave out `user` to get a code instead, for people elsewhere: it works 10 times, and
   they join with `/group join code:`. Invites expire after 24 hours
 - `/group members`, `/group list`, `/group leave`
-- Admins can `/group kick` members and change `/group settings` (whether any member can invite,
-  or only admins). The owner can also make admins with `/group role`, `/group rename`,
-  `/group transfer` ownership, and `/group delete` the group after confirming
+- Admins can `/group kick` members and change `/group settings`: whether any member can invite,
+  and the group's time zone. The owner can also make admins with `/group role`, `/group rename`,
+  `/group transfer` ownership, and `/group delete` the group (and its lists) after confirming
 - Limits: 50 members per group, 10 groups per person, 20 open invites per group
 
 ## Setup

@@ -165,7 +165,7 @@ func TestFollowLooksUpUncachedTitle(t *testing.T) {
 	anime.byID = map[string]pick.Result{newShow.ID: newShow}
 
 	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{User: &discordgo.User{ID: "9"}}}
-	msg, _ := tb.Bot.follow(ctx, i, newShow.ID)
+	msg, _ := tb.Bot.follow(ctx, i, list{Scope: "user:9"}, newShow.ID)
 	if !strings.Contains(msg, "I'll DM you when new episodes of **Brand New** air") {
 		t.Fatalf("got %q", msg)
 	}
@@ -176,7 +176,7 @@ func TestFollowLooksUpUncachedTitle(t *testing.T) {
 		t.Error("should be following")
 	}
 
-	if msg, _ := tb.Bot.follow(ctx, i, "anilist:404"); !strings.Contains(msg, "Couldn't find") {
+	if msg, _ := tb.Bot.follow(ctx, i, list{Scope: "user:9"}, "anilist:404"); !strings.Contains(msg, "Couldn't find") {
 		t.Errorf("unknown title: %q", msg)
 	}
 }

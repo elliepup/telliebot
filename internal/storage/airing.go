@@ -86,6 +86,24 @@ func (s *Store) Followed(ctx context.Context, scope, userID string) ([]pick.Resu
 	return out, rows.Err()
 }
 
+// FollowersByScope returns everyone following a title, by scope.
+func (s *Store) FollowersByScope(ctx context.Context, key string) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT scope, user_id FROM follows WHERE key = ? ORDER BY scope, created_at, rowid`, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var sc, u string
+		if err := rows.Scan(&sc, &u); err != nil {
+			return nil, err
+		}
+		out[sc] = append(out[sc], u)
+	}
+	return out, rows.Err()
+}
+
 // DropFollows removes every follow of a title, in every scope, along with
 // its episodes. It returns the scopes that were following it.
 func (s *Store) DropFollows(ctx context.Context, key string) ([]string, error) {

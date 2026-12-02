@@ -112,6 +112,12 @@ var migrations = []string{
 		expires_at INTEGER NOT NULL
 	);
 	CREATE INDEX group_invites_group ON group_invites(group_id);`,
+
+	// 4: each user's active list, set with /group use.
+	`CREATE TABLE user_prefs (
+		user_id      TEXT PRIMARY KEY,
+		active_scope TEXT NOT NULL DEFAULT '' -- '' means the list where you are
+	);`,
 }
 
 // Store is a SQLite-backed store. It is safe for concurrent use.

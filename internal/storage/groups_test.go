@@ -313,3 +313,42 @@ func TestDeleteGroup(t *testing.T) {
 		t.Errorf("twice: %v", err)
 	}
 }
+
+func TestActiveList(t *testing.T) {
+	s := newStore(t)
+	g := mustGroup(t, s, "Family", "owner")
+	invite(t, s, g, "OPEN", "", 5)
+	s.RedeemInvite(ctx, "OPEN", "a", t0)
+
+	if got, err := s.ActiveList(ctx, "a"); err != nil || got != "" {
+		t.Errorf("unset: %q %v", got, err)
+	}
+	s.SetActiveList(ctx, "a", GroupScope(g.ID))
+	s.SetActiveList(ctx, "owner", GroupScope(g.ID))
+	if got, _ := s.ActiveList(ctx, "a"); got != GroupScope(g.ID) {
+		t.Errorf("set: %q", got)
+	}
+
+	// Leaving resets your active list if it was that group.
+	s.RemoveMember(ctx, g.ID, "a")
+	if got, _ := s.ActiveList(ctx, "a"); got != "" {
+		t.Errorf("after leaving: %q", got)
+	}
+	// Deleting resets it for everyone.
+	s.DeleteGroup(ctx, g.ID)
+	if got, _ := s.ActiveList(ctx, "owner"); got != "" {
+		t.Errorf("after deleting: %q", got)
+	}
+}
+
+func TestFollowersByScope(t *testing.T) {
+	s := newStore(t)
+	mustSave(t, s, frieren)
+	s.Follow(ctx, "group:1", frieren.ID, "a")
+	s.Follow(ctx, "group:1", frieren.ID, "b")
+	s.Follow(ctx, "guild:9", frieren.ID, "c")
+	got, err := s.FollowersByScope(ctx, frieren.ID)
+	if err != nil || len(got) != 2 || len(got["group:1"]) != 2 || got["guild:9"][0] != "c" {
+		t.Errorf("got %v, %v", got, err)
+	}
+}
