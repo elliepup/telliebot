@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,18 @@ type fakeDiscord struct {
 	down bool
 	// broken are channels that refuse posts, with Discord's error code.
 	broken map[string]int
+	// members lists who's in each server. With none set, everyone is.
+	members map[string][]string
+}
+
+func (f *fakeDiscord) GuildMember(guild, user string, _ ...discordgo.RequestOption) (*discordgo.Member, error) {
+	if f.members == nil || slices.Contains(f.members[guild], user) {
+		return &discordgo.Member{User: &discordgo.User{ID: user}}, nil
+	}
+	return nil, &discordgo.RESTError{
+		Response: &http.Response{Status: "404 Not Found"},
+		Message:  &discordgo.APIErrorMessage{Code: discordgo.ErrCodeUnknownMember},
+	}
 }
 
 func (f *fakeDiscord) ChannelMessageSendComplex(ch string, m *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {

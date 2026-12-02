@@ -133,6 +133,9 @@ var migrations = []string{
 	`ALTER TABLE scope_settings ADD COLUMN channel_error TEXT NOT NULL DEFAULT ''; -- '' when posting works
 	ALTER TABLE scope_settings ADD COLUMN channel_error_at INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE scope_settings ADD COLUMN channel_warned INTEGER NOT NULL DEFAULT 0; -- the server's been told`,
+
+	// 7: a group's channel is in some server; remember which.
+	`ALTER TABLE scope_settings ADD COLUMN channel_guild TEXT NOT NULL DEFAULT ''; -- set for groups' channels`,
 }
 
 // Store is a SQLite-backed store. It is safe for concurrent use.

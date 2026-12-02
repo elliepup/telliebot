@@ -138,7 +138,9 @@ is in and in DMs.
 - Those commands also take a `list:` option, to use another list just once
 - Cards show which group they're for in the footer, and their buttons keep acting on that group's
   list whoever clicks them. People outside the group get a private "you're not in that group"
-- New-episode pings for a group go to each follower by DM
+- New-episode pings for a group go to each follower by DM. If an admin gives the group a channel,
+  members can choose to be pinged there instead (or as well) with `/notify-me list:`. Members who
+  aren't in that channel's server keep getting DMs
 
 **Managing groups**
 
@@ -148,7 +150,8 @@ is in and in DMs.
   they join with `/group join code:`. Invites expire after 24 hours
 - `/group members`, `/group list`, `/group leave`
 - Admins can `/group kick` members and change `/group settings`: whether any member can invite,
-  and the group's time zone. The owner can also make admins with `/group role`, `/group rename`,
+  the group's time zone, and its notification channel (`channel:`, set from the server it's in, or
+  `no_channel:True` to remove it). The owner can also make admins with `/group role`, `/group rename`,
   `/group transfer` ownership, and `/group delete` the group (and its lists) after confirming
 - Limits: 50 members per group, 10 groups per person, 20 open invites per group
 

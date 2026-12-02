@@ -41,6 +41,7 @@ const (
 type messenger interface {
 	ChannelMessageSendComplex(channelID string, data *discordgo.MessageSend, options ...discordgo.RequestOption) (*discordgo.Message, error)
 	UserChannelCreate(recipientID string, options ...discordgo.RequestOption) (*discordgo.Channel, error)
+	GuildMember(guildID, userID string, options ...discordgo.RequestOption) (*discordgo.Member, error)
 }
 
 // runNotifier refreshes schedules and sends due announcements until ctx is
@@ -336,13 +337,24 @@ func (b *Bot) announce(ctx context.Context, scope string, eps []storage.Schedule
 	if err != nil {
 		slog.Warn("load notify prefs; using defaults", "scope", scope, "err", err)
 	}
-	channelID := ""
-	if storage.IsGuildScope(scope) {
-		st, err := b.store.Settings(ctx, scope)
-		if err != nil {
-			slog.Warn("load settings", "scope", scope, "err", err)
+	st, err := b.store.Settings(ctx, scope)
+	if err != nil {
+		slog.Warn("load settings", "scope", scope, "err", err)
+	}
+	channelID := st.Channel()
+	// A group's channel is in one server, and its members may not all be
+	// there. A mention can't reach them, so they get a DM instead.
+	reachable := func(u string) bool { return true }
+	if isGroupScope(scope) && channelID != "" {
+		known := map[string]bool{}
+		reachable = func(u string) bool {
+			in, ok := known[u]
+			if !ok {
+				in = b.inServer(st.ChannelGuild, u)
+				known[u] = in
+			}
+			return in
 		}
-		channelID = st.Channel()
 	}
 
 	label := b.scopeLabel(ctx, scope)
@@ -350,6 +362,9 @@ func (b *Bot) announce(ctx context.Context, scope string, eps []storage.Schedule
 	dmed := map[string]bool{}
 	for _, u := range users {
 		dm, ping := delivery(scope, prefs[u], channelID != "")
+		if ping && !reachable(u) {
+			dm, ping = true, false
+		}
 		if dm {
 			err := b.dmCards(u, label, cardsOf(u))
 			dmed[u] = err == nil
@@ -360,7 +375,7 @@ func (b *Bot) announce(ctx context.Context, scope string, eps []storage.Schedule
 					}
 				}
 				// Don't lose the episode: ping them in the channel instead.
-				ping = ping || channelID != ""
+				ping = ping || (channelID != "" && reachable(u))
 			}
 		}
 		if ping {
@@ -398,8 +413,13 @@ func (b *Bot) announce(ctx context.Context, scope string, eps []storage.Schedule
 		for n, u := range batch {
 			mentions[n] = "<@" + u + ">"
 		}
+		content := strings.Join(mentions, " ")
+		if isGroupScope(scope) {
+			// Say whose alert it is, in a channel that isn't the group's own.
+			content = strings.TrimSpace(label + " " + content)
+		}
 		msg := &discordgo.MessageSend{
-			Content:         strings.Join(mentions, " "),
+			Content:         content,
 			AllowedMentions: &discordgo.MessageAllowedMentions{Users: batch},
 		}
 		if k < len(cardChunks) {
@@ -466,7 +486,8 @@ func batches(ids []string, size int) [][]string {
 // clears it.
 func (b *Bot) post(ctx context.Context, scope string, msg *discordgo.MessageSend) error {
 	channelID := ""
-	guild := storage.IsGuildScope(scope)
+	// Servers and groups post in their notification channel.
+	guild := storage.IsGuildScope(scope) || isGroupScope(scope)
 	switch {
 	case guild:
 		st, err := b.store.Settings(ctx, scope)

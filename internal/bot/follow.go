@@ -120,11 +120,10 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 
 	// Group pings go by DM, since a group's members can be anywhere.
 	where, offerDM := "By DM", false
-	if l.isGroup() {
-		where = "By DM, to each follower in the group"
-	} else if i.GuildID != "" {
-		// Only default to this channel if the bot can post here.
-		if missingPerms(i.AppPermissions) == nil {
+	if l.isGroup() || i.GuildID != "" {
+		// Only default to this channel if the bot can post here. Groups
+		// choose their channel with /group settings.
+		if !l.isGroup() && missingPerms(i.AppPermissions) == nil {
 			if set, err := b.store.SetChannelIfUnset(ctx, scope, i.ChannelID); err != nil {
 				slog.Warn("set default channel", "err", err)
 			} else if set {
@@ -140,8 +139,11 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 			slog.Warn("load notify pref", "err", err)
 		}
 		dm, mention := delivery(scope, p, st.Channel() != "")
+		if mention && l.isGroup() && !b.inServer(st.ChannelGuild, user.ID) {
+			dm, mention = true, false
+		}
 		where = describeDelivery(dm, mention, st.Channel())
-		offerDM = !dm
+		offerDM = !dm && !l.isGroup() // the button is for the server's list
 	}
 
 	e := successEmbed("🔔 Following "+item.Title, "You'll be pinged when new episodes air.")

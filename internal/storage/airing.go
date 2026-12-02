@@ -345,6 +345,9 @@ type Settings struct {
 	// did: one of the Channel* reasons. Empty while posting works.
 	ChannelError   string
 	ChannelErrorAt time.Time
+	// ChannelGuild is the server a group's channel is in. Empty for a
+	// server's own settings, whose channel is in that server.
+	ChannelGuild string
 }
 
 // Why posting in a notification channel failed.
@@ -367,8 +370,10 @@ func (st Settings) Channel() string {
 func (s *Store) Settings(ctx context.Context, scope string) (Settings, error) {
 	var st Settings
 	var at int64
-	err := s.db.QueryRowContext(ctx, `SELECT channel_id, timezone, channel_error, channel_error_at FROM scope_settings WHERE scope = ?`, scope).
-		Scan(&st.ChannelID, &st.Timezone, &st.ChannelError, &at)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT channel_id, timezone, channel_error, channel_error_at, channel_guild
+		FROM scope_settings WHERE scope = ?`, scope).
+		Scan(&st.ChannelID, &st.Timezone, &st.ChannelError, &at, &st.ChannelGuild)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Settings{}, nil
 	}
@@ -386,6 +391,21 @@ func (s *Store) SetChannel(ctx context.Context, scope, channelID string) error {
 		ON CONFLICT (scope) DO UPDATE SET channel_id = excluded.channel_id,
 			channel_error = '', channel_error_at = 0, channel_warned = 0`,
 		scope, channelID)
+	return err
+}
+
+// SetGroupChannel sets a group's channel and the server it's in, or clears
+// it when channelID is empty. Any failure to post in the old one is
+// forgotten.
+func (s *Store) SetGroupChannel(ctx context.Context, scope, guildID, channelID string) error {
+	if channelID == "" {
+		guildID = ""
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO scope_settings (scope, channel_id, channel_guild) VALUES (?, ?, ?)
+		ON CONFLICT (scope) DO UPDATE SET channel_id = excluded.channel_id, channel_guild = excluded.channel_guild,
+			channel_error = '', channel_error_at = 0, channel_warned = 0`,
+		scope, channelID, guildID)
 	return err
 }
 
