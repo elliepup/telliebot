@@ -668,7 +668,7 @@ func (b *Bot) groupUse(ctx context.Context, a actor, value string) groupReply {
 		slog.Error("set active list", "err", err)
 		return fail(groupErrorMessage)
 	}
-	return show(successEmbed("👥 Now using "+m.Name, fmt.Sprintf("Your active list is now **%s**, everywhere. `/pick`, `/vote`, `/watchlist`, `/follow`, `/schedule`, and `/search` use it unless you choose another with their `list` option.", escape(m.Name)))).about(m.Name)
+	return show(successEmbed("👥 Now using "+m.Name, fmt.Sprintf("Your active list is now **%s**, everywhere. `/pick`, `/vote`, `/watchlist`, `/follow`, `/following`, `/schedule`, and `/search` use it unless you choose another with their `list` option.", escape(m.Name)))).about(m.Name)
 }
 
 // groupButton handles a click on an invite or delete-confirmation button.
