@@ -57,6 +57,9 @@ type Result struct {
 	Fields      []Field `json:"fields"`
 	Source      string  `json:"source"`      // e.g. "AniList"
 	TrailerURL  string  `json:"trailer_url"` // empty when no trailer is known
+	// Ongoing is true for a series that is still airing or will air more,
+	// which is what can be followed for new-episode notifications.
+	Ongoing bool `json:"ongoing,omitempty"`
 }
 
 // Source picks a random title matching a mood and filters.

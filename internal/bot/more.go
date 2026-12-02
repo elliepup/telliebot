@@ -85,7 +85,7 @@ func (b *Bot) handleMore(i *discordgo.InteractionCreate, key string) {
 
 	note := fmt.Sprintf("✨ More like **%s**", escape(title))
 	embeds := []*discordgo.MessageEmbed{similarEmbed(res, title, req)}
-	components := []discordgo.MessageComponent{buttonRow(req, &res, saved)}
+	components := pickComponents(req, &res, saved)
 	edit := &discordgo.WebhookEdit{Content: &note, Embeds: &embeds, Components: &components}
 	if _, err := b.s.InteractionResponseEdit(i.Interaction, edit); err != nil {
 		slog.Error("edit interaction response", "err", err)

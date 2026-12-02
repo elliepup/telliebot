@@ -1,4 +1,5 @@
-// Package storage persists seen titles and the watchlist in SQLite.
+// Package storage persists seen titles, the watchlist, and followed shows in
+// SQLite.
 //
 // Lists are keyed by a scope string: "guild:<id>" for a server (shared by
 // everyone in it) or "user:<id>" for DMs. Titles are keyed by pick.Result.ID.
@@ -43,6 +44,47 @@ var migrations = []string{
 		PRIMARY KEY (scope, key)
 	);
 	CREATE INDEX watchlist_scope_created ON watchlist(scope, created_at DESC);`,
+
+	// 2: airing notifications.
+	`CREATE TABLE follows (
+		scope      TEXT NOT NULL,
+		key        TEXT NOT NULL REFERENCES items(key),
+		user_id    TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (scope, key, user_id)
+	);
+	CREATE INDEX follows_key ON follows(key);
+	-- tracked holds when each followed title was last checked for episodes.
+	CREATE TABLE tracked (
+		key        TEXT PRIMARY KEY REFERENCES items(key),
+		ended      INTEGER NOT NULL,
+		checked_at INTEGER NOT NULL
+	);
+	CREATE TABLE episodes (
+		key       TEXT NOT NULL REFERENCES items(key),
+		season    INTEGER NOT NULL,
+		number    INTEGER NOT NULL,
+		name      TEXT NOT NULL,
+		airs_at   INTEGER NOT NULL, -- midnight UTC of the date when date_only
+		date_only INTEGER NOT NULL,
+		PRIMARY KEY (key, season, number)
+	);
+	CREATE INDEX episodes_airs_at ON episodes(airs_at);
+	-- notified records each episode announced in a scope, so nothing is
+	-- announced twice, even across restarts.
+	CREATE TABLE notified (
+		scope   TEXT NOT NULL,
+		key     TEXT NOT NULL,
+		season  INTEGER NOT NULL,
+		number  INTEGER NOT NULL,
+		sent_at INTEGER NOT NULL,
+		PRIMARY KEY (scope, key, season, number)
+	);
+	CREATE TABLE scope_settings (
+		scope      TEXT PRIMARY KEY,
+		channel_id TEXT NOT NULL DEFAULT '',
+		timezone   TEXT NOT NULL DEFAULT ''
+	);`,
 }
 
 // Store is a SQLite-backed store. It is safe for concurrent use.

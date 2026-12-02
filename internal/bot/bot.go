@@ -74,6 +74,11 @@ type Bot struct {
 
 	votesMu sync.Mutex
 	votes   map[string]*vote // open votes by ID
+
+	msg          messenger        // b.s, swapped out in tests
+	now          func() time.Time // time.Now, swapped out in tests
+	stopNotifier context.CancelFunc
+	notifierDone chan struct{}
 }
 
 // New creates a bot. Call Open to connect.
@@ -90,7 +95,7 @@ func New(token, guildID string, sources map[pick.Kind]pick.Source, store *storag
 	}
 	s.Identify.Intents = discordgo.IntentsGuilds
 
-	b := &Bot{s: s, guildID: guildID, sources: sources, store: store, votes: map[string]*vote{}}
+	b := &Bot{s: s, guildID: guildID, sources: sources, store: store, votes: map[string]*vote{}, msg: s, now: time.Now}
 	for k := range sources {
 		b.kinds = append(b.kinds, k)
 	}
@@ -111,11 +116,24 @@ func (b *Bot) Open() error {
 		return fmt.Errorf("register commands: %w", err)
 	}
 	slog.Info("connected", "user", b.s.State.User.Username, "commands", len(cmds), "guild", b.guildID)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	b.stopNotifier, b.notifierDone = cancel, make(chan struct{})
+	go func() {
+		defer close(b.notifierDone)
+		b.runNotifier(ctx)
+	}()
 	return nil
 }
 
-// Close disconnects from Discord.
-func (b *Bot) Close() error { return b.s.Close() }
+// Close stops the notifier and disconnects from Discord.
+func (b *Bot) Close() error {
+	if b.stopNotifier != nil {
+		b.stopNotifier()
+		<-b.notifierDone
+	}
+	return b.s.Close()
+}
 
 func toOptionChoices(cs []pick.Choice) []*discordgo.ApplicationCommandOptionChoice {
 	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(cs))
@@ -177,8 +195,44 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 				{Type: str, Name: "type", Description: "Only show one type", Choices: allKinds},
 			},
 		},
+		{
+			Name:        "follow",
+			Description: "Get pinged when new episodes of a show or anime air",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: str, Name: "title", Description: "A show or anime from your watchlist", Required: true, Autocomplete: true},
+			},
+		},
+		{
+			Name:        "unfollow",
+			Description: "Stop new-episode pings for a title",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: str, Name: "title", Description: "One of the titles you follow", Required: true, Autocomplete: true},
+			},
+		},
+		{
+			Name:        "schedule",
+			Description: "New episodes coming up this week for what's followed here",
+		},
+		{
+			Name:                     "notifications",
+			Description:              "Show or set where new-episode pings go and the time zone",
+			DefaultMemberPermissions: &manageServer,
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:         discordgo.ApplicationCommandOptionChannel,
+					Name:         "channel",
+					Description:  "Where to post new-episode pings in this server",
+					ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText, discordgo.ChannelTypeGuildNews},
+				},
+				{Type: str, Name: "timezone", Description: "Your time zone, like America/New_York", Autocomplete: true},
+			},
+		},
 	}
 }
+
+// manageServer limits /notifications to server managers by default. Server
+// admins can change who sees it under Integrations; in DMs it always works.
+var manageServer int64 = discordgo.PermissionManageGuild
 
 func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate) {
 	switch i.Type {
@@ -206,11 +260,32 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 				}
 			}
 			b.handleWatchlist(i, kind)
+		case "follow":
+			b.handleFollow(i, stringOption(data.Options, "title"))
+		case "unfollow":
+			b.handleUnfollowCommand(i, stringOption(data.Options, "title"))
+		case "schedule":
+			b.handleSchedule(i)
+		case "notifications":
+			b.handleNotifications(i, data.Options)
 		}
+
+	case discordgo.InteractionApplicationCommandAutocomplete:
+		b.onAutocomplete(i)
 
 	case discordgo.InteractionMessageComponent:
 		b.onComponent(i)
 	}
+}
+
+// stringOption returns a string option's value, or "" if it wasn't given.
+func stringOption(opts []*discordgo.ApplicationCommandInteractionDataOption, name string) string {
+	for _, o := range opts {
+		if o.Name == name {
+			return o.StringValue()
+		}
+	}
+	return ""
 }
 
 // parseRequest reads the options shared by /pick and /vote. Unknown option
@@ -279,7 +354,7 @@ func (b *Bot) pickAndRender(ctx context.Context, i *discordgo.InteractionCreate,
 		}
 		edit.Content = &msg
 		edit.Embeds = &[]*discordgo.MessageEmbed{}
-		components = []discordgo.MessageComponent{buttonRow(req, nil, false)}
+		components = pickComponents(req, nil, false)
 	} else {
 		saved := req.From == fromWatchlist
 		if !saved {
@@ -289,7 +364,7 @@ func (b *Bot) pickAndRender(ctx context.Context, i *discordgo.InteractionCreate,
 		}
 		edit.Content = &note
 		edit.Embeds = &[]*discordgo.MessageEmbed{toEmbed(res, m, req)}
-		components = []discordgo.MessageComponent{buttonRow(req, &res, saved)}
+		components = pickComponents(req, &res, saved)
 	}
 	edit.Components = &components
 

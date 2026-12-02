@@ -65,6 +65,25 @@ The seen list and watchlist are **shared by everyone in a server**. In DMs, they
 - `/pick from:watchlist [type]` picks a random title from the watchlist (mood and filters are ignored)
 - Marking a saved title as seen also removes it from the watchlist
 
+### New-episode notifications
+
+Follow a show or anime that's still airing to get pinged when new episodes come out.
+
+- Picks of ongoing series get a 🔔 **Follow new episodes** button. `/follow title:` follows a
+  show or anime from the watchlist, and `/unfollow title:` stops it
+- Each person follows for themselves. In a server, one message goes to the notification channel
+  and pings everyone following that title. In DMs, the bot DMs you
+- `/schedule` shows the coming week's episodes for everything followed in the server (or DM)
+- `/notifications [channel] [timezone]` shows or changes where pings go and the time zone. It's
+  limited to people with **Manage Server** by default. Until a channel is set, the channel of the
+  first 🔔 Follow is used
+- Anime come from AniList with exact air times (the Japanese broadcast, so streaming can be a
+  little later). Shows come from TMDB, which only knows the date and only the next episode, so
+  they're announced at noon in the chosen time zone (UTC by default)
+- Schedules are re-checked every 6 hours. When a title finishes airing, it's unfollowed
+  everywhere with a note. If the bot was down when an episode aired, it's announced on restart
+  for up to 6 hours, then skipped
+
 Moods: Surprise me, Cozy, Funny, Hype, Emotional, Romantic, Spooky, Mind-bending, Epic
 adventure, Tense. The genre mapping for each lives in [`internal/mood/mood.go`](internal/mood/mood.go).
 

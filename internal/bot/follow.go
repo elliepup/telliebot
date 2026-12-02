@@ -1,0 +1,517 @@
+package bot
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/elliepup/telliebot/internal/pick"
+	"github.com/elliepup/telliebot/internal/storage"
+)
+
+const (
+	followPrefix   = "follow:"
+	unfollowPrefix = "unfollow:"
+	// scheduleDays is how far ahead /schedule looks.
+	scheduleDays = 7
+	// autocompleteLimit is Discord's cap on autocomplete choices.
+	autocompleteLimit = 25
+)
+
+// followRow is the extra row under a pick of an ongoing series. It's a row
+// of its own because the main row can already be full.
+func followRow(res pick.Result) discordgo.ActionsRow {
+	return discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+		discordgo.Button{
+			Label:    "Follow new episodes",
+			Style:    discordgo.SecondaryButton,
+			CustomID: followPrefix + res.ID,
+			Emoji:    &discordgo.ComponentEmoji{Name: "🔔"},
+		},
+	}}
+}
+
+// pickComponents builds every row under a pick.
+func pickComponents(req request, res *pick.Result, saved bool) []discordgo.MessageComponent {
+	rows := []discordgo.MessageComponent{buttonRow(req, res, saved)}
+	if res != nil && res.Ongoing {
+		rows = append(rows, followRow(*res))
+	}
+	return rows
+}
+
+// ackEphemeral acknowledges an interaction with a "thinking…" reply only
+// the user can see, to be filled in with InteractionResponseEdit.
+func (b *Bot) ackEphemeral(i *discordgo.InteractionCreate) bool {
+	err := b.s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral},
+	})
+	if err != nil {
+		slog.Error("ack interaction", "err", err)
+		return false
+	}
+	return true
+}
+
+// reply fills in an acknowledged interaction's response.
+func (b *Bot) reply(i *discordgo.InteractionCreate, content string, components []discordgo.MessageComponent) {
+	if components == nil {
+		components = []discordgo.MessageComponent{}
+	}
+	edit := &discordgo.WebhookEdit{Content: &content, Components: &components}
+	if _, err := b.s.InteractionResponseEdit(i.Interaction, edit); err != nil {
+		slog.Error("edit interaction response", "err", err)
+	}
+}
+
+// handleFollow follows a title for the user, from the 🔔 button or /follow.
+func (b *Bot) handleFollow(i *discordgo.InteractionCreate, key string) {
+	if !b.ackEphemeral(i) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+	defer cancel()
+	msg, comps := b.follow(ctx, i, key)
+	b.reply(i, msg, comps)
+}
+
+func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, key string) (string, []discordgo.MessageComponent) {
+	if _, ok := b.airingSource(key); !ok {
+		return "Pick a show or anime from the list. To follow something new, hit 🔔 on a pick or ⭐ Save it first.", nil
+	}
+	item, ok, err := b.store.Item(ctx, key)
+	if err != nil || !ok {
+		return "I don't know that title yet. Hit 🔔 on a pick or ⭐ Save it first.", nil
+	}
+	name := escape(item.Title)
+
+	// Look the schedule up now, unless it's fresh, so the reply can say when
+	// the next episode is and a finished show isn't followed.
+	checked, ended, err := b.store.Tracking(ctx, key)
+	if err != nil {
+		slog.Warn("tracking", "id", key, "err", err)
+	}
+	if b.now().Sub(checked) > refreshEvery {
+		a, err := b.refresh(ctx, key)
+		if err != nil {
+			// Follow anyway; the notifier will retry the lookup.
+			slog.Warn("look up schedule", "id", key, "err", err)
+		} else {
+			ended = a.Ended && len(a.Upcoming) == 0
+		}
+	}
+	if ended {
+		return fmt.Sprintf("**%s** has finished airing, so there's nothing to follow.", name), nil
+	}
+
+	scope, user := scopeOf(i), userOf(i)
+	added, err := b.store.Follow(ctx, scope, key, user.ID)
+	if err != nil {
+		slog.Error("follow", "id", key, "err", err)
+		return "Couldn't follow that. Try again?", nil
+	}
+
+	where := "I'll DM you"
+	if i.GuildID != "" {
+		if set, err := b.store.SetChannelIfUnset(ctx, scope, i.ChannelID); err != nil {
+			slog.Warn("set default channel", "err", err)
+		} else if set {
+			slog.Info("notification channel defaulted", "scope", scope, "channel", i.ChannelID)
+		}
+		st, err := b.store.Settings(ctx, scope)
+		if err != nil {
+			slog.Warn("load settings", "err", err)
+		}
+		if st.ChannelID != "" {
+			where = fmt.Sprintf("You'll be pinged in <#%s>", st.ChannelID)
+		} else {
+			where = "You'll be pinged (once a channel is set with `/notifications`)"
+		}
+	}
+
+	var lines []string
+	if added {
+		lines = append(lines, fmt.Sprintf("🔔 %s when new episodes of **%s** air.", where, name))
+	} else {
+		lines = append(lines, fmt.Sprintf("🔔 You're already following **%s**.", name))
+	}
+	if next, ok := b.nextEpisode(ctx, scope, key); ok {
+		lines = append(lines, "Next up: "+episodeWhen(next, b.location(ctx, scope)))
+	} else {
+		lines = append(lines, "No date for the next episode yet. I'll keep checking.")
+	}
+	unfollow := discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+		discordgo.Button{
+			Label:    "Unfollow",
+			Style:    discordgo.SecondaryButton,
+			CustomID: unfollowPrefix + key,
+			Emoji:    &discordgo.ComponentEmoji{Name: "🔕"},
+		},
+	}}
+	return strings.Join(lines, "\n"), []discordgo.MessageComponent{unfollow}
+}
+
+// nextEpisode returns the soonest unaired episode of a title, if known.
+func (b *Bot) nextEpisode(ctx context.Context, scope, key string) (pick.Episode, bool) {
+	now := b.now()
+	eps, err := b.store.Schedule(ctx, scope, now.Add(-24*time.Hour), now.Add(365*24*time.Hour))
+	if err != nil {
+		slog.Warn("load schedule", "err", err)
+		return pick.Episode{}, false
+	}
+	for _, e := range eps {
+		if e.Item.ID == key && upcoming(e.Episode, now) {
+			return e.Episode, true
+		}
+	}
+	return pick.Episode{}, false
+}
+
+// upcoming reports whether an episode is still to air: in the future, or
+// for a date-only episode, today or later (UTC).
+func upcoming(e pick.Episode, now time.Time) bool {
+	if e.DateOnly {
+		return !e.AirsAt.Before(now.UTC().Truncate(24 * time.Hour))
+	}
+	return e.AirsAt.After(now)
+}
+
+// episodeWhen describes when an episode airs. Discord renders <t:…>
+// timestamps in each viewer's own time zone. A date-only episode is shown
+// as a date, using noon UTC so the date doesn't shift for most viewers.
+func episodeWhen(e pick.Episode, loc *time.Location) string {
+	if e.DateOnly {
+		y, m, d := e.AirsAt.UTC().Date()
+		noon := time.Date(y, m, d, 12, 0, 0, 0, time.UTC)
+		return fmt.Sprintf("%s on <t:%d:D>", e.Label(), noon.Unix())
+	}
+	return fmt.Sprintf("%s <t:%d:F> (<t:%d:R>)", e.Label(), e.AirsAt.Unix(), e.AirsAt.Unix())
+}
+
+// handleUnfollowButton unfollows from the button under a follow reply.
+func (b *Bot) handleUnfollowButton(i *discordgo.InteractionCreate, key string) {
+	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+	defer cancel()
+	msg := b.unfollow(ctx, i, key)
+	err := b.s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{Content: msg, Components: []discordgo.MessageComponent{}},
+	})
+	if err != nil {
+		slog.Error("respond to unfollow", "err", err)
+	}
+}
+
+// handleUnfollowCommand runs /unfollow.
+func (b *Bot) handleUnfollowCommand(i *discordgo.InteractionCreate, key string) {
+	if !b.ackEphemeral(i) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+	defer cancel()
+	b.reply(i, b.unfollow(ctx, i, key), nil)
+}
+
+func (b *Bot) unfollow(ctx context.Context, i *discordgo.InteractionCreate, key string) string {
+	removed, err := b.store.Unfollow(ctx, scopeOf(i), key, userOf(i).ID)
+	if err != nil {
+		slog.Error("unfollow", "id", key, "err", err)
+		return "Couldn't unfollow that. Try again?"
+	}
+	if !removed {
+		return "You weren't following that here."
+	}
+	return fmt.Sprintf("🔕 Unfollowed **%s**.", escape(b.title(ctx, key)))
+}
+
+// handleSchedule shows what's airing this week among titles followed here.
+func (b *Bot) handleSchedule(i *discordgo.InteractionCreate) {
+	if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+	defer cancel()
+
+	scope, now := scopeOf(i), b.now()
+	followed, err := b.store.Followed(ctx, scope, "")
+	var eps []storage.Scheduled
+	if err == nil {
+		eps, err = b.store.Schedule(ctx, scope, now.Add(-24*time.Hour), now.Add(scheduleDays*24*time.Hour))
+	}
+	if err != nil {
+		slog.Error("load schedule", "err", err)
+		b.reply(i, "Couldn't load the schedule. Try again in a sec.", nil)
+		return
+	}
+	embed := scheduleEmbed(followed, eps, now, b.location(ctx, scope))
+	edit := &discordgo.WebhookEdit{Embeds: &[]*discordgo.MessageEmbed{embed}}
+	if _, err := b.s.InteractionResponseEdit(i.Interaction, edit); err != nil {
+		slog.Error("render schedule", "err", err)
+	}
+}
+
+// scheduleEmbed lists the coming week's episodes, then followed titles with
+// nothing in that window.
+func scheduleEmbed(followed []pick.Result, eps []storage.Scheduled, now time.Time, loc *time.Location) *discordgo.MessageEmbed {
+	e := &discordgo.MessageEmbed{
+		Title: "📅 Coming up this week",
+		Color: 0x5865f2,
+	}
+	if len(followed) == 0 {
+		e.Description = "Nothing's followed here yet. Hit 🔔 **Follow** on a show or anime pick, or use `/follow`."
+		return e
+	}
+
+	var lines []string
+	hasEpisode := map[string]bool{}
+	length := 0
+	for _, s := range eps {
+		if !upcoming(s.Episode, now) {
+			continue
+		}
+		hasEpisode[s.Item.ID] = true
+		line := "**" + escape(truncate(s.Item.Title, 80)) + "** · " + episodeWhen(s.Episode, loc)
+		if length+len(line)+1 > maxDescription {
+			break
+		}
+		lines = append(lines, line)
+		length += len(line) + 1
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "No new episodes in the next week.")
+	}
+
+	var quiet []string
+	for _, r := range followed {
+		if !hasEpisode[r.ID] {
+			quiet = append(quiet, escape(r.Title))
+		}
+	}
+	if len(quiet) > 0 {
+		e.Fields = []*discordgo.MessageEmbedField{{
+			Name:  "Also following (nothing this week)",
+			Value: truncate(strings.Join(quiet, ", "), 1024),
+		}}
+	}
+	e.Description = strings.Join(lines, "\n")
+	e.Footer = &discordgo.MessageEmbedFooter{Text: fmt.Sprintf("%d followed here · times are in your time zone", len(followed))}
+	return e
+}
+
+// handleNotifications shows or changes where and when notifications go.
+func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discordgo.ApplicationCommandInteractionDataOption) {
+	if !b.ackEphemeral(i) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+	defer cancel()
+
+	scope := scopeOf(i)
+	// Check the time zone before saving anything, so a typo doesn't leave
+	// the channel half-changed.
+	for _, o := range opts {
+		if o.Name != "timezone" {
+			continue
+		}
+		tz := strings.TrimSpace(o.StringValue())
+		if strings.EqualFold(tz, "UTC") {
+			continue
+		}
+		if _, err := time.LoadLocation(tz); err != nil || tz == "" || tz == "Local" {
+			b.reply(i, fmt.Sprintf("I don't know the time zone %q, so nothing was changed. Pick one from the list, like `America/New_York`.", tz), nil)
+			return
+		}
+	}
+
+	var notes []string
+	for _, o := range opts {
+		switch o.Name {
+		case "channel":
+			if i.GuildID == "" {
+				notes = append(notes, "Channels only apply in a server; here I DM you.")
+				continue
+			}
+			ch := o.ChannelValue(nil)
+			if err := b.store.SetChannel(ctx, scope, ch.ID); err != nil {
+				slog.Error("set channel", "err", err)
+				b.reply(i, "Couldn't save that. Try again?", nil)
+				return
+			}
+		case "timezone":
+			tz := strings.TrimSpace(o.StringValue())
+			if strings.EqualFold(tz, "UTC") {
+				tz = ""
+			}
+			if err := b.store.SetTimezone(ctx, scope, tz); err != nil {
+				slog.Error("set timezone", "err", err)
+				b.reply(i, "Couldn't save that. Try again?", nil)
+				return
+			}
+		}
+	}
+
+	st, err := b.store.Settings(ctx, scope)
+	if err != nil {
+		slog.Error("load settings", "err", err)
+		b.reply(i, "Couldn't load the settings. Try again?", nil)
+		return
+	}
+	b.reply(i, strings.Join(append(notes, settingsText(st, i.GuildID != "")), "\n"), nil)
+}
+
+func settingsText(st storage.Settings, inGuild bool) string {
+	where := "DMs"
+	if inGuild {
+		where = "not set yet (the first 🔔 Follow picks the channel it's used in)"
+		if st.ChannelID != "" {
+			where = "<#" + st.ChannelID + ">"
+		}
+	}
+	tz := st.Timezone
+	if tz == "" {
+		tz = "UTC"
+	}
+	return fmt.Sprintf("🔔 **New-episode notifications**\nPosted in: %s\nTime zone: %s (shows that only have an air date are announced at noon here)", where, tz)
+}
+
+// commonZones are offered by /notifications timezone autocomplete. Any
+// valid IANA name works if typed in full.
+var commonZones = []string{
+	"UTC",
+	"America/New_York", "America/Chicago", "America/Denver", "America/Phoenix",
+	"America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu",
+	"America/Toronto", "America/Vancouver", "America/Halifax", "America/St_Johns",
+	"America/Mexico_City", "America/Bogota", "America/Lima", "America/Santiago",
+	"America/Sao_Paulo", "America/Argentina/Buenos_Aires",
+	"Europe/London", "Europe/Dublin", "Europe/Lisbon", "Europe/Paris", "Europe/Berlin",
+	"Europe/Madrid", "Europe/Rome", "Europe/Amsterdam", "Europe/Stockholm", "Europe/Warsaw",
+	"Europe/Athens", "Europe/Helsinki", "Europe/Istanbul", "Europe/Moscow",
+	"Africa/Lagos", "Africa/Cairo", "Africa/Johannesburg", "Africa/Nairobi",
+	"Asia/Dubai", "Asia/Karachi", "Asia/Kolkata", "Asia/Dhaka", "Asia/Bangkok",
+	"Asia/Jakarta", "Asia/Singapore", "Asia/Manila", "Asia/Shanghai", "Asia/Hong_Kong",
+	"Asia/Taipei", "Asia/Seoul", "Asia/Tokyo",
+	"Australia/Perth", "Australia/Adelaide", "Australia/Brisbane", "Australia/Sydney",
+	"Australia/Melbourne", "Pacific/Auckland",
+}
+
+// zoneChoices filters commonZones by what's been typed. A full valid name
+// that isn't in the list is offered first.
+func zoneChoices(typed string) []*discordgo.ApplicationCommandOptionChoice {
+	typed = strings.TrimSpace(typed)
+	q := strings.ToLower(strings.ReplaceAll(typed, " ", "_"))
+	var out []*discordgo.ApplicationCommandOptionChoice
+	if typed != "" && typed != "Local" && !slices.Contains(commonZones, typed) {
+		if _, err := time.LoadLocation(typed); err == nil {
+			out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: typed, Value: typed})
+		}
+	}
+	for _, z := range commonZones {
+		if len(out) == autocompleteLimit {
+			break
+		}
+		if strings.Contains(strings.ToLower(z), q) {
+			out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: strings.ReplaceAll(z, "_", " "), Value: z})
+		}
+	}
+	return out
+}
+
+// titleChoices filters titles by what's been typed, as autocomplete
+// choices whose values are title IDs.
+func titleChoices(rs []pick.Result, typed string) []*discordgo.ApplicationCommandOptionChoice {
+	q := strings.ToLower(strings.TrimSpace(typed))
+	out := []*discordgo.ApplicationCommandOptionChoice{}
+	seen := map[string]bool{}
+	for _, r := range rs {
+		if len(out) == autocompleteLimit {
+			break
+		}
+		if seen[r.ID] || !strings.Contains(strings.ToLower(r.Title), q) {
+			continue
+		}
+		seen[r.ID] = true
+		out = append(out, &discordgo.ApplicationCommandOptionChoice{
+			Name:  truncate(r.Title+" · "+r.Kind.Label(), 100),
+			Value: r.ID,
+		})
+	}
+	return out
+}
+
+// onAutocomplete answers autocomplete for /follow, /unfollow and
+// /notifications. Discord gives 3 seconds, so these only read the database.
+func (b *Bot) onAutocomplete(i *discordgo.InteractionCreate) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	data := i.ApplicationCommandData()
+	var focused *discordgo.ApplicationCommandInteractionDataOption
+	for _, o := range data.Options {
+		if o.Focused {
+			focused = o
+		}
+	}
+	if focused == nil {
+		return
+	}
+	typed := focused.StringValue()
+
+	var choices []*discordgo.ApplicationCommandOptionChoice
+	switch data.Name {
+	case "follow":
+		choices = titleChoices(b.followCandidates(ctx, scopeOf(i)), typed)
+	case "unfollow":
+		mine, err := b.store.Followed(ctx, scopeOf(i), userOf(i).ID)
+		if err != nil {
+			slog.Warn("autocomplete follows", "err", err)
+		}
+		choices = titleChoices(mine, typed)
+	case "notifications":
+		choices = zoneChoices(typed)
+	}
+	if choices == nil {
+		choices = []*discordgo.ApplicationCommandOptionChoice{}
+	}
+	err := b.s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionApplicationCommandAutocompleteResult,
+		Data: &discordgo.InteractionResponseData{Choices: choices},
+	})
+	if err != nil {
+		slog.Warn("autocomplete", "err", err)
+	}
+}
+
+// followCandidates are the shows and anime on a scope's watchlist, ongoing
+// ones first.
+func (b *Bot) followCandidates(ctx context.Context, scope string) []pick.Result {
+	var out []pick.Result
+	for _, k := range []pick.Kind{pick.Anime, pick.Show} {
+		if _, ok := b.sources[k].(pick.AiringSource); !ok {
+			continue
+		}
+		entries, _, err := b.store.Watchlist(ctx, scope, k, 200)
+		if err != nil {
+			slog.Warn("autocomplete watchlist", "err", err)
+			continue
+		}
+		for _, e := range entries {
+			out = append(out, e.Item)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b pick.Result) int {
+		switch {
+		case a.Ongoing && !b.Ongoing:
+			return -1
+		case !a.Ongoing && b.Ongoing:
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
+	})
+	return out
+}

@@ -43,6 +43,10 @@ func (b *Bot) onComponent(i *discordgo.InteractionCreate) {
 		b.handleBallot(i, strings.TrimPrefix(id, votePrefix))
 	case strings.HasPrefix(id, voteEndPrefix):
 		b.handleVoteEnd(i, strings.TrimPrefix(id, voteEndPrefix))
+	case strings.HasPrefix(id, followPrefix):
+		b.handleFollow(i, strings.TrimPrefix(id, followPrefix))
+	case strings.HasPrefix(id, unfollowPrefix):
+		b.handleUnfollowButton(i, strings.TrimPrefix(id, unfollowPrefix))
 	}
 }
 

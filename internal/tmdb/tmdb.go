@@ -54,8 +54,9 @@ func New(key string) *Client {
 // Movies returns a source that picks movies.
 func (c *Client) Movies() pick.Source { return source{c, pick.Movie} }
 
-// Shows returns a source that picks TV shows.
-func (c *Client) Shows() pick.Source { return source{c, pick.Show} }
+// Shows returns a source that picks TV shows. It can also look up upcoming
+// episodes, as a pick.AiringSource.
+func (c *Client) Shows() pick.Source { return showSource{source{c, pick.Show}} }
 
 type source struct {
 	c    *Client
@@ -149,9 +150,7 @@ func (c *Client) pick(ctx context.Context, kind pick.Kind, m mood.Mood, f pick.F
 	if err != nil {
 		return pick.Result{}, err
 	}
-	res := toResult(kind, chosen)
-	res.TrailerURL = c.trailer(ctx, kind, chosen)
-	return res, nil
+	return c.complete(ctx, kind, chosen), nil
 }
 
 const (
@@ -185,9 +184,7 @@ func (c *Client) similar(ctx context.Context, kind pick.Kind, key string, f pick
 	if err != nil {
 		return pick.Result{}, err
 	}
-	res := toResult(kind, chosen)
-	res.TrailerURL = c.trailer(ctx, kind, chosen)
-	return res, nil
+	return c.complete(ctx, kind, chosen), nil
 }
 
 // keepSimilar applies the same rules as discover picks to a recommendation,
@@ -287,18 +284,43 @@ type video struct {
 	Language string `json:"iso_639_1"`
 }
 
+// complete builds the Result for a chosen title, with the details discover
+// doesn't include: the trailer, and for shows whether more episodes are
+// coming. It's one extra request either way.
+func (c *Client) complete(ctx context.Context, kind pick.Kind, r result) pick.Result {
+	res := toResult(kind, r)
+	if kind != pick.Show {
+		res.TrailerURL = c.trailer(ctx, kind, r)
+		return res
+	}
+	d, err := c.showDetails(ctx, r.ID, r.OriginalLanguage, true)
+	if err != nil {
+		slog.Warn("tmdb show details failed", "id", r.ID, "err", err)
+		return res
+	}
+	res.Ongoing = d.ongoing()
+	if v, ok := bestVideo(d.Videos.Results); ok {
+		res.TrailerURL = "https://www.youtube.com/watch?v=" + url.QueryEscape(v.Key)
+	}
+	return res
+}
+
+// videoLanguages is the include_video_language value for a title. Without
+// it TMDB only returns en-US videos, which leaves most non-English titles
+// without a trailer.
+func videoLanguages(original string) string {
+	if original != "" && original != "en" {
+		return "en," + original + ",null"
+	}
+	return "en,null"
+}
+
 // trailer looks up the best YouTube trailer for a title. It returns "" when
 // there is none or the lookup fails, since a missing trailer shouldn't sink
 // the whole pick.
 func (c *Client) trailer(ctx context.Context, kind pick.Kind, r result) string {
-	// Without include_video_language TMDB only returns en-US videos, which
-	// leaves most non-English titles without a trailer.
-	langs := "en,null"
-	if r.OriginalLanguage != "" && r.OriginalLanguage != "en" {
-		langs = "en," + r.OriginalLanguage + ",null"
-	}
 	q := url.Values{}
-	q.Set("include_video_language", langs)
+	q.Set("include_video_language", videoLanguages(r.OriginalLanguage))
 
 	var out struct {
 		Results []video `json:"results"`
@@ -379,6 +401,10 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return pick.RateLimited("TMDB", resp.Header)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		// A deleted or merged title.
+		return fmt.Errorf("tmdb: %w (404)", pick.ErrNoResults)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("tmdb: unexpected status %d", resp.StatusCode)
