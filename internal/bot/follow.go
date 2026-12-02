@@ -83,11 +83,15 @@ func (b *Bot) handleFollow(i *discordgo.InteractionCreate, key string) {
 
 func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, key string) (string, []discordgo.MessageComponent) {
 	if _, ok := b.airingSource(key); !ok {
-		return "Pick a show or anime from the list. To follow something new, hit 🔔 on a pick or ⭐ Save it first.", nil
+		return "Pick a show or anime from the list as you type.", nil
 	}
-	item, ok, err := b.store.Item(ctx, key)
-	if err != nil || !ok {
-		return "I don't know that title yet. Hit 🔔 on a pick or ⭐ Save it first.", nil
+	item, err := b.item(ctx, key)
+	if err != nil {
+		slog.Warn("look up title to follow", "id", key, "err", err)
+		if msg, ok := rateLimitMessage(err); ok {
+			return msg, nil
+		}
+		return "Couldn't find that title. Try picking it from the list again?", nil
 	}
 	name := escape(item.Title)
 
@@ -422,32 +426,41 @@ func zoneChoices(typed string) []*discordgo.ApplicationCommandOptionChoice {
 	return out
 }
 
-// titleChoices filters titles by what's been typed, as autocomplete
-// choices whose values are title IDs.
-func titleChoices(rs []pick.Result, typed string) []*discordgo.ApplicationCommandOptionChoice {
-	q := strings.ToLower(strings.TrimSpace(typed))
+// matching keeps the titles whose name contains what's been typed.
+func matching(rs []pick.Result, typed string) []pick.Result {
+	q := normalizeQuery(typed)
+	var out []pick.Result
+	for _, r := range rs {
+		if strings.Contains(normalizeQuery(r.Title), q) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// titleChoices turns titles into autocomplete choices whose values are
+// title IDs, dropping repeats and stopping at Discord's limit.
+func titleChoices(rs []pick.Result) []*discordgo.ApplicationCommandOptionChoice {
 	out := []*discordgo.ApplicationCommandOptionChoice{}
 	seen := map[string]bool{}
 	for _, r := range rs {
 		if len(out) == autocompleteLimit {
 			break
 		}
-		if seen[r.ID] || !strings.Contains(strings.ToLower(r.Title), q) {
+		if seen[r.ID] {
 			continue
 		}
 		seen[r.ID] = true
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{
-			Name:  truncate(r.Title+" · "+r.Kind.Label(), 100),
-			Value: r.ID,
-		})
+		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: choiceLabel(r), Value: r.ID})
 	}
 	return out
 }
 
-// onAutocomplete answers autocomplete for /follow, /unfollow and
-// /notifications. Discord gives 3 seconds, so these only read the database.
+// onAutocomplete answers autocomplete for /follow, /unfollow, /search and
+// /notifications. Discord gives 3 seconds; catalog searches are cut off
+// before that, and the watchlist is always offered.
 func (b *Bot) onAutocomplete(i *discordgo.InteractionCreate) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2900*time.Millisecond)
 	defer cancel()
 
 	data := i.ApplicationCommandData()
@@ -465,13 +478,17 @@ func (b *Bot) onAutocomplete(i *discordgo.InteractionCreate) {
 	var choices []*discordgo.ApplicationCommandOptionChoice
 	switch data.Name {
 	case "follow":
-		choices = titleChoices(b.followCandidates(ctx, scopeOf(i)), typed)
+		rs := matching(b.followCandidates(ctx, scopeOf(i)), typed)
+		rs = append(rs, b.searchTitles(ctx, typed, b.airingKinds(), autocompleteTimeout)...)
+		choices = titleChoices(rs)
 	case "unfollow":
 		mine, err := b.store.Followed(ctx, scopeOf(i), userOf(i).ID)
 		if err != nil {
 			slog.Warn("autocomplete follows", "err", err)
 		}
-		choices = titleChoices(mine, typed)
+		choices = titleChoices(matching(mine, typed))
+	case "search":
+		choices = titleChoices(b.searchTitles(ctx, typed, b.kinds, autocompleteTimeout))
 	case "notifications":
 		choices = zoneChoices(typed)
 	}
@@ -487,14 +504,22 @@ func (b *Bot) onAutocomplete(i *discordgo.InteractionCreate) {
 	}
 }
 
+// airingKinds are the configured kinds that can be followed.
+func (b *Bot) airingKinds() []pick.Kind {
+	var out []pick.Kind
+	for _, k := range b.kinds {
+		if _, ok := b.sources[k].(pick.AiringSource); ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 // followCandidates are the shows and anime on a scope's watchlist, ongoing
 // ones first.
 func (b *Bot) followCandidates(ctx context.Context, scope string) []pick.Result {
 	var out []pick.Result
-	for _, k := range []pick.Kind{pick.Anime, pick.Show} {
-		if _, ok := b.sources[k].(pick.AiringSource); !ok {
-			continue
-		}
+	for _, k := range b.airingKinds() {
 		entries, _, err := b.store.Watchlist(ctx, scope, k, 200)
 		if err != nil {
 			slog.Warn("autocomplete watchlist", "err", err)

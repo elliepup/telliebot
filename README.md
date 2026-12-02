@@ -65,12 +65,23 @@ The seen list and watchlist are **shared by everyone in a server**. In DMs, they
 - `/pick from:watchlist [type]` picks a random title from the watchlist (mood and filters are ignored)
 - Marking a saved title as seen also removes it from the watchlist
 
+### Search
+
+`/search title:` looks up any show, movie, or anime by name. Suggestions appear as you type
+(after 3 characters), labelled with the year, type, and whether it's still airing. Picking one
+posts its card with the usual 👁️ Seen it, ⭐ Save, ✨ More like this, and ▶️ Trailer buttons, plus
+🔔 Follow for series that are still airing.
+
+Searches are cached for 10 minutes. Because AniList allows about 30 requests a minute, anime
+search is capped at 15 a minute; past that, suggestions come from TMDB and the watchlist until the
+minute is up.
+
 ### New-episode notifications
 
 Follow a show or anime that's still airing to get pinged when new episodes come out.
 
-- Picks of ongoing series get a 🔔 **Follow new episodes** button. `/follow title:` follows a
-  show or anime from the watchlist, and `/unfollow title:` stops it
+- Picks of ongoing series get a 🔔 **Follow new episodes** button. `/follow title:` follows any
+  show or anime (type to search, or pick from the watchlist), and `/unfollow title:` stops it
 - Each person follows for themselves. In a server, one message goes to the notification channel
   and pings everyone following that title. In DMs, the bot DMs you
 - `/schedule` shows the coming week's episodes for everything followed in the server (or DM)

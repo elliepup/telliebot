@@ -61,16 +61,23 @@ func buttonRow(req request, res *pick.Result, saved bool) discordgo.ActionsRow {
 			Emoji:    &discordgo.ComponentEmoji{Name: "🔄"},
 		},
 	}
-	if res == nil {
-		return discordgo.ActionsRow{Components: buttons}
+	if res != nil {
+		buttons = append(buttons, resultButtons(*res, saved)...)
 	}
+	return discordgo.ActionsRow{Components: buttons}
+}
 
-	buttons = append(buttons, discordgo.Button{
-		Label:    "Seen it",
-		Style:    discordgo.SecondaryButton,
-		CustomID: seenPrefix + res.ID,
-		Emoji:    &discordgo.ComponentEmoji{Name: "👁️"},
-	})
+// resultButtons are the buttons for a title: Seen it, Save, More like this,
+// and Trailer when one is known.
+func resultButtons(res pick.Result, saved bool) []discordgo.MessageComponent {
+	buttons := []discordgo.MessageComponent{
+		discordgo.Button{
+			Label:    "Seen it",
+			Style:    discordgo.SecondaryButton,
+			CustomID: seenPrefix + res.ID,
+			Emoji:    &discordgo.ComponentEmoji{Name: "👁️"},
+		},
+	}
 	if saved {
 		buttons = append(buttons, savedButton(res.ID))
 	} else {
@@ -96,7 +103,7 @@ func buttonRow(req request, res *pick.Result, saved bool) discordgo.ActionsRow {
 			Emoji: &discordgo.ComponentEmoji{Name: "▶️"},
 		})
 	}
-	return discordgo.ActionsRow{Components: buttons}
+	return buttons
 }
 
 func savedButton(id string) discordgo.Button {

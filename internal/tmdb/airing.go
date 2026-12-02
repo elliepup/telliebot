@@ -32,8 +32,10 @@ func (s showSource) Airing(ctx context.Context, id string) (pick.Airing, error) 
 	return out, nil
 }
 
-// showDetails is the part of /tv/{id} telliebot uses.
+// showDetails is the part of /tv/{id} telliebot uses. The embedded result
+// holds the fields /tv/{id} shares with discover (genre_ids aside).
 type showDetails struct {
+	result
 	// Status is one of Returning Series, Planned, In Production, Pilot,
 	// Ended, or Canceled.
 	Status      string `json:"status"`
