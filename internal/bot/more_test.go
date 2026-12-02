@@ -54,8 +54,8 @@ func TestSimilarEmbedFooter(t *testing.T) {
 
 func TestRateLimitMessage(t *testing.T) {
 	wrapped := fmt.Errorf("pick: %w", &pick.RateLimitError{Source: "AniList", RetryAfter: 57 * time.Second})
-	if got := errorMessage(wrapped, request{}); got != "⏳ AniList is rate-limiting us right now. Try again in ~57s." {
-		t.Errorf("got %q", got)
+	if e := pickErrorEmbed(wrapped, request{}); e.Description != "⏳ AniList is rate-limiting us right now. Try again in ~57s." || e.Color != colorError {
+		t.Errorf("got %+v", e)
 	}
 	if got, _ := rateLimitMessage(&pick.RateLimitError{Source: "TMDB"}); !strings.HasSuffix(got, "Try again in a minute.") {
 		t.Errorf("no Retry-After: got %q", got)
@@ -63,7 +63,18 @@ func TestRateLimitMessage(t *testing.T) {
 	if _, ok := rateLimitMessage(errors.New("boom")); ok {
 		t.Error("other errors are not rate limits")
 	}
-	if got := errorMessage(errors.New("boom"), request{}); got != catalogErrorMessage {
+	if got := embedText(pickErrorEmbed(errors.New("boom"), request{})); got != embedText(catalogErrorEmbed()) {
 		t.Errorf("generic error: got %q", got)
+	}
+}
+
+func TestPickErrorHints(t *testing.T) {
+	e := pickErrorEmbed(fmt.Errorf("x: %w", pick.ErrNoResults), request{})
+	if e.Color != colorWarn || !strings.Contains(e.Footer.Text, "loosen the filters") {
+		t.Errorf("no results: %+v", e)
+	}
+	e = pickErrorEmbed(errWatchlistEmpty, request{Kind: string(pick.Show)})
+	if e.Description != "No shows on your watchlist yet." || !strings.Contains(e.Footer.Text, "Save") {
+		t.Errorf("empty watchlist: %+v", e)
 	}
 }

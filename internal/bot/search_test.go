@@ -165,9 +165,15 @@ func TestFollowLooksUpUncachedTitle(t *testing.T) {
 	anime.byID = map[string]pick.Result{newShow.ID: newShow}
 
 	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{User: &discordgo.User{ID: "9"}}}
-	msg, _ := tb.Bot.follow(ctx, i, list{Scope: "user:9"}, newShow.ID)
-	if !strings.Contains(msg, "I'll DM you when new episodes of **Brand New** air") {
-		t.Fatalf("got %q", msg)
+	e, comps := tb.Bot.follow(ctx, i, list{Scope: "user:9"}, newShow.ID)
+	if got := embedText(e); e.Color != colorSuccess || !strings.Contains(got, "Following Brand New") || !strings.Contains(got, "Pings: By DM") || !strings.Contains(got, "Next up: No date yet") {
+		t.Fatalf("got %q", got)
+	}
+	if ids := buttonIDs(groupReply{Components: comps}); len(ids) != 1 || ids[0] != unfollowPrefix+newShow.ID {
+		t.Errorf("buttons: %v", ids)
+	}
+	if e, _ := tb.Bot.follow(ctx, i, list{Scope: "user:9"}, newShow.ID); !strings.Contains(e.Title, "Already following") {
+		t.Errorf("again: %q", e.Title)
 	}
 	if r, ok, _ := tb.store.Item(ctx, newShow.ID); !ok || r.Title != "Brand New" {
 		t.Error("the looked-up title should be cached")
@@ -176,8 +182,8 @@ func TestFollowLooksUpUncachedTitle(t *testing.T) {
 		t.Error("should be following")
 	}
 
-	if msg, _ := tb.Bot.follow(ctx, i, list{Scope: "user:9"}, "anilist:404"); !strings.Contains(msg, "Couldn't find") {
-		t.Errorf("unknown title: %q", msg)
+	if e, _ := tb.Bot.follow(ctx, i, list{Scope: "user:9"}, "anilist:404"); e.Color != colorError || !strings.Contains(e.Description, "Couldn't find") {
+		t.Errorf("unknown title: %+v", e)
 	}
 }
 

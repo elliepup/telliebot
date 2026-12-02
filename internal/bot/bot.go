@@ -399,12 +399,8 @@ func (b *Bot) pickAndRender(ctx context.Context, i *discordgo.InteractionCreate,
 	var components []discordgo.MessageComponent
 	if err != nil {
 		slog.Warn("pick failed", "request", req, "err", err)
-		msg := errorMessage(err, req)
-		if note != "" {
-			msg = note + "\n" + msg
-		}
-		edit.Content = &msg
-		edit.Embeds = &[]*discordgo.MessageEmbed{}
+		edit.Content = &note
+		edit.Embeds = &[]*discordgo.MessageEmbed{labelEmbed(pickErrorEmbed(err, req), l)}
 		components = pickComponents(req, nil, false)
 	} else {
 		saved := req.From == fromWatchlist
@@ -460,25 +456,41 @@ func (b *Bot) choose(ctx context.Context, scope string, req request, m mood.Mood
 	return res, nil
 }
 
-func errorMessage(err error, req request) string {
+// pickErrorEmbed explains why a pick failed, with what to try next.
+func pickErrorEmbed(err error, req request) *discordgo.MessageEmbed {
 	if msg, ok := rateLimitMessage(err); ok {
-		return msg
+		return errorEmbed(msg)
 	}
 	switch {
 	case errors.Is(err, errWatchlistEmpty):
 		if req.Kind != kindAny && req.Kind != "" {
-			return fmt.Sprintf("No %s on your watchlist yet. Hit ⭐ Save on a pick to add one.", strings.ToLower(pick.Kind(req.Kind).Label())+"s")
+			kinds := strings.ToLower(pick.Kind(req.Kind).Label()) + "s"
+			return withHint(warnEmbed("", fmt.Sprintf("No %s on your watchlist yet.", kinds)), "Hit ⭐ Save on a pick to add one")
 		}
-		return "Your watchlist is empty. Hit ⭐ Save on a pick to add something."
+		return withHint(warnEmbed("", "Your watchlist is empty."), "Hit ⭐ Save on a pick to add something")
 	case errors.Is(err, pick.ErrNoResults):
-		return "Nothing matched that (or you've seen it all!). Try a different mood or loosen the filters?"
+		return withHint(warnEmbed("", "Nothing matched that (or you've seen it all!)."), "Try a different mood, or loosen the filters")
 	case errors.Is(err, errUnavailable):
-		return "That type isn't set up yet."
+		return withHint(errorEmbed("That type isn't set up yet."), "Try another type")
 	}
-	return catalogErrorMessage
+	return catalogErrorEmbed()
 }
 
-const catalogErrorMessage = "Couldn't reach the catalog right now. Try again in a sec."
+// catalogErrorEmbed is for when a title source fails.
+func catalogErrorEmbed() *discordgo.MessageEmbed {
+	return withHint(errorEmbed("Couldn't reach the catalog right now."), "Try again in a sec")
+}
+
+// lookupErrorEmbed explains why a title couldn't be looked up.
+func lookupErrorEmbed(err error) *discordgo.MessageEmbed {
+	if msg, ok := rateLimitMessage(err); ok {
+		return errorEmbed(msg)
+	}
+	if errors.Is(err, pick.ErrNoResults) {
+		return withHint(errorEmbed("Couldn't find that title."), "Pick it from the list as you type")
+	}
+	return catalogErrorEmbed()
+}
 
 // rateLimitMessage explains a 429 from a source, with the wait it asked for.
 func rateLimitMessage(err error) (string, bool) {

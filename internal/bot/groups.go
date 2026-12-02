@@ -31,7 +31,10 @@ const (
 
 // groupReply is what a /group command or button answers with.
 type groupReply struct {
+	// Content holds only mentions that have to ping: mentions in embeds
+	// don't notify anyone.
 	Content    string
+	Embed      *discordgo.MessageEmbed
 	Components []discordgo.MessageComponent
 	// Public replies are seen by the whole channel; the rest only by the
 	// person who ran the command.
@@ -42,8 +45,21 @@ type groupReply struct {
 	Update bool
 }
 
-func private(format string, args ...any) groupReply {
-	return groupReply{Content: fmt.Sprintf(format, args...)}
+// fail is a private error reply.
+func fail(format string, args ...any) groupReply {
+	return groupReply{Embed: errorEmbed(fmt.Sprintf(format, args...))}
+}
+
+// show is a private reply with an embed.
+func show(e *discordgo.MessageEmbed) groupReply { return groupReply{Embed: e} }
+
+// about labels the reply's footer with the group it's about, unless it
+// already names one (a renamed group goes by its new name).
+func (r groupReply) about(name string) groupReply {
+	if r.Embed != nil && (r.Embed.Footer == nil || !strings.HasPrefix(r.Embed.Footer.Text, groupLabel(""))) {
+		labelFooter(r.Embed, groupLabel(name))
+	}
+	return r
 }
 
 // actor is the person running a command or clicking a button.
@@ -172,12 +188,17 @@ func (b *Bot) handleGroup(i *discordgo.InteractionCreate) {
 func (b *Bot) handleGroupButton(i *discordgo.InteractionCreate, id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	b.respondGroup(i, b.groupButton(ctx, actorOf(i), id))
+	var card *discordgo.MessageEmbed
+	if i.Message != nil && len(i.Message.Embeds) > 0 {
+		card = i.Message.Embeds[0]
+	}
+	b.respondGroup(i, b.groupButton(ctx, actorOf(i), id, card))
 }
 
 func (b *Bot) respondGroup(i *discordgo.InteractionCreate, r groupReply) {
 	data := &discordgo.InteractionResponseData{
 		Content:         r.Content,
+		Embeds:          embeds(r.Embed),
 		Components:      r.Components,
 		AllowedMentions: &discordgo.MessageAllowedMentions{Users: r.Mentions},
 	}
@@ -209,56 +230,59 @@ func (b *Bot) groupCommand(ctx context.Context, a actor, args groupArgs) groupRe
 		return b.groupUse(ctx, a, args.str("group"))
 	}
 
-	m, reply, ok := b.chooseGroup(ctx, a, args.str("group"))
-	if !ok {
-		return reply
+	m, deny := b.chooseGroup(ctx, a, args.str("group"))
+	if deny != "" {
+		return fail("%s", deny)
 	}
+	var r groupReply
 	switch args.sub {
 	case "invite":
-		return b.groupInvite(ctx, a, m, args)
+		r = b.groupInvite(ctx, a, m, args)
 	case "leave":
-		return b.groupLeave(ctx, a, m)
+		r = b.groupLeave(ctx, a, m)
 	case "members":
-		return b.groupMembers(ctx, m)
+		r = b.groupMembers(ctx, m)
 	case "kick":
-		return b.groupKick(ctx, a, m, args)
+		r = b.groupKick(ctx, a, m, args)
 	case "role":
-		return b.groupRole(ctx, a, m, args)
+		r = b.groupRole(ctx, a, m, args)
 	case "settings":
-		return b.groupSettings(ctx, m, args)
+		r = b.groupSettings(ctx, m, args)
 	case "rename":
-		return b.groupRename(ctx, m, args)
+		r = b.groupRename(ctx, m, args)
 	case "transfer":
-		return b.groupTransfer(ctx, a, m, args)
+		r = b.groupTransfer(ctx, a, m, args)
 	case "delete":
-		return b.groupDeletePrompt(ctx, m)
+		r = b.groupDeletePrompt(ctx, m)
+	default:
+		return fail("Unknown command.")
 	}
-	return private("Unknown command.")
+	return r.about(m.Name)
 }
 
 // chooseGroup finds the group a command is about. value is a group ID from
 // autocomplete, or a typed name. With no value, a user in exactly one group
-// gets that one.
-func (b *Bot) chooseGroup(ctx context.Context, a actor, value string) (storage.Membership, groupReply, bool) {
+// gets that one. deny explains why there's no group otherwise.
+func (b *Bot) chooseGroup(ctx context.Context, a actor, value string) (m storage.Membership, deny string) {
 	gs, err := b.store.GroupsOf(ctx, a.ID)
 	if err != nil {
 		slog.Error("list groups", "err", err)
-		return storage.Membership{}, private(groupErrorMessage), false
+		return m, groupErrorMessage
 	}
 	if len(gs) == 0 {
-		return storage.Membership{}, private("You're not in any groups yet. Make one with `/group create`."), false
+		return m, "You're not in any groups yet. Make one with `/group create`."
 	}
 	value = strings.TrimSpace(value)
 	if value == "" {
 		if len(gs) == 1 {
-			return gs[0], groupReply{}, true
+			return gs[0], ""
 		}
-		return storage.Membership{}, private("You're in a few groups. Pick one with the `group` option."), false
+		return m, "You're in a few groups. Pick one with the `group` option."
 	}
 	if id, err := strconv.ParseInt(value, 10, 64); err == nil {
 		for _, g := range gs {
 			if g.ID == id {
-				return g, groupReply{}, true
+				return g, ""
 			}
 		}
 	}
@@ -269,44 +293,56 @@ func (b *Bot) chooseGroup(ctx context.Context, a actor, value string) (storage.M
 		}
 	}
 	if len(match) == 1 {
-		return match[0], groupReply{}, true
+		return match[0], ""
 	}
-	return storage.Membership{}, private("You're not in a group called **%s**. Pick one from the list.", escape(value)), false
+	return m, fmt.Sprintf("You're not in a group called **%s**. Pick one from the list.", escape(value))
 }
 
 func (b *Bot) groupCreate(ctx context.Context, a actor, args groupArgs) groupReply {
 	name, ok := cleanGroupName(args.str("name"))
 	if !ok {
-		return private("Group names need 1 to %d characters.", maxGroupNameLen)
+		return fail("Group names need 1 to %d characters.", maxGroupNameLen)
 	}
 	g, err := b.store.CreateGroup(ctx, name, a.ID)
 	if errors.Is(err, storage.ErrTooManyGroups) {
-		return private("You're in %d groups already, which is the most you can be in. Leave one first.", storage.MaxGroupsPerUser)
+		return fail("You're in %d groups already, which is the most you can be in. Leave one first.", storage.MaxGroupsPerUser)
 	}
 	if err != nil {
 		slog.Error("create group", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
-	return private("🎉 Made **%s**. Invite people with `/group invite`.", escape(g.Name))
+	return show(successEmbed("🎉 Made "+g.Name, "Invite people with `/group invite`.")).about(g.Name)
+}
+
+// inviteCard is the card on a personal invite, above its Join and Decline
+// buttons. Its fields are updated when the invite is answered.
+func inviteCard(groupName, inviterID, inviteeID string, members int, expires time.Time) *discordgo.MessageEmbed {
+	e := infoEmbed("🎬 Join "+groupName+"?", fmt.Sprintf("<@%s> invited <@%s> to join **%s**.\n⭐ Shared watchlist · 🔔 New-episode pings",
+		inviterID, inviteeID, escape(groupName)))
+	e.Fields = []*discordgo.MessageEmbedField{
+		field("Members", fmt.Sprintf("%d of %d", members, storage.MaxMembers), true),
+		field("Expires", fmt.Sprintf("<t:%d:R>", expires.Unix()), true),
+	}
+	return labelFooter(e, groupLabel(groupName))
 }
 
 func (b *Bot) groupInvite(ctx context.Context, a actor, m storage.Membership, args groupArgs) groupReply {
 	if !canInvite(m.Role, m.Invites) {
-		return private("Only admins can invite people to **%s**.", escape(m.Name))
+		return fail("Only admins can invite people to **%s**.", escape(m.Name))
 	}
 	if m.Members >= storage.MaxMembers {
-		return private("**%s** is full (%d members).", escape(m.Name), storage.MaxMembers)
+		return fail("**%s** is full (%d members).", escape(m.Name), storage.MaxMembers)
 	}
 	inviteeID, invitee := args.user("user")
 	if inviteeID != "" {
 		if invitee != nil && invitee.Bot {
-			return private("Bots can't join groups.")
+			return fail("Bots can't join groups.")
 		}
 		if inviteeID == a.ID {
-			return private("You're already in **%s**.", escape(m.Name))
+			return fail("You're already in **%s**.", escape(m.Name))
 		}
 		if _, err := b.store.RoleIn(ctx, m.ID, inviteeID); err == nil {
-			return private("<@%s> is already in **%s**.", inviteeID, escape(m.Name))
+			return fail("<@%s> is already in **%s**.", inviteeID, escape(m.Name))
 		}
 	}
 
@@ -323,21 +359,25 @@ func (b *Bot) groupInvite(ctx context.Context, a actor, m storage.Membership, ar
 	}
 	err := b.store.CreateInvite(ctx, inv, b.now())
 	if errors.Is(err, storage.ErrTooManyInvites) {
-		return private("**%s** has %d open invites already. Wait for some to be used or expire.", escape(m.Name), storage.MaxOpenInvites)
+		return fail("**%s** has %d open invites already. Wait for some to be used or expire.", escape(m.Name), storage.MaxOpenInvites)
 	}
 	if err != nil {
 		slog.Error("create invite", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
 
-	expires := fmt.Sprintf("<t:%d:R>", inv.ExpiresAt.Unix())
 	if inviteeID == "" {
-		return private("🎟️ Invite code for **%s**: `%s`\nShare it with anyone: they join with `/group join code:%s`. It works %d times and expires %s.",
-			escape(m.Name), inv.Code, inv.Code, inv.UsesLeft, expires)
+		e := infoEmbed("🎟️ Invite code for "+m.Name, fmt.Sprintf("`%s`\nShare it with anyone: they join with `/group join code:%s`.", inv.Code, inv.Code))
+		e.Fields = []*discordgo.MessageEmbedField{
+			field("Uses", strconv.Itoa(inv.UsesLeft), true),
+			field("Expires", fmt.Sprintf("<t:%d:R>", inv.ExpiresAt.Unix()), true),
+		}
+		return show(e)
 	}
 	return groupReply{
-		Content: fmt.Sprintf("<@%s>, **%s** invited you to join **%s** 🎬\nGroups share a watchlist and new-episode pings. This invite expires %s.",
-			inviteeID, escape(a.Name), escape(m.Name), expires),
+		// The mention stays in the content: only there does it ping.
+		Content: "<@" + inviteeID + ">",
+		Embed:   inviteCard(m.Name, a.ID, inviteeID, m.Members, inv.ExpiresAt),
 		Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 			discordgo.Button{Label: "Join", Style: discordgo.SuccessButton, CustomID: groupJoinPrefix + inv.Code, Emoji: &discordgo.ComponentEmoji{Name: "✅"}},
 			discordgo.Button{Label: "Decline", Style: discordgo.SecondaryButton, CustomID: groupDeclinePrefix + inv.Code},
@@ -368,105 +408,115 @@ func (b *Bot) groupJoinByCode(ctx context.Context, a actor, code string) groupRe
 	g, err := b.store.RedeemInvite(ctx, normalizeCode(code), a.ID, b.now())
 	if err != nil {
 		if msg := joinError(err, g); msg != "" {
-			return private("%s", msg)
+			return fail("%s", msg)
 		}
 		slog.Error("join group", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
-	return private("🎉 You joined **%s** (%d members).", escape(g.Name), g.Members)
+	return show(successEmbed("🎉 You joined "+g.Name, fmt.Sprintf("You're one of %s. Switch to its list with `/group use`.", plural(g.Members, "member")))).about(g.Name)
 }
 
 func (b *Bot) groupLeave(ctx context.Context, a actor, m storage.Membership) groupReply {
 	if m.Role == storage.Owner {
 		if m.Members > 1 {
-			return private("You own **%s**. Hand it to someone with `/group transfer` first, or delete it with `/group delete`.", escape(m.Name))
+			return fail("You own **%s**. Hand it to someone with `/group transfer` first, or delete it with `/group delete`.", escape(m.Name))
 		}
 		return b.groupDeletePrompt(ctx, m)
 	}
 	if err := b.store.RemoveMember(ctx, m.ID, a.ID); err != nil {
 		slog.Error("leave group", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
-	return private("👋 You left **%s**.", escape(m.Name))
+	return show(successEmbed("👋 You left "+m.Name, ""))
 }
 
 func (b *Bot) groupMembers(ctx context.Context, m storage.Membership) groupReply {
 	ms, err := b.store.Members(ctx, m.ID)
 	if err != nil {
 		slog.Error("list members", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
-	lines := []string{fmt.Sprintf("**%s** · %d members · %s", escape(m.Name), len(ms), policyLabel(m.Invites))}
+	return show(membersEmbed(m, ms))
+}
+
+// membersEmbed lists a group's members by role. Mentions in embeds show
+// as names and never ping.
+func membersEmbed(m storage.Membership, ms []storage.GroupMember) *discordgo.MessageEmbed {
+	var owner, admins, members []string
 	for _, mem := range ms {
 		switch mem.Role {
 		case storage.Owner:
-			lines = append(lines, "👑 <@"+mem.UserID+">")
+			owner = append(owner, "👑 <@"+mem.UserID+">")
 		case storage.Admin:
-			lines = append(lines, "🛡️ <@"+mem.UserID+"> (admin)")
+			admins = append(admins, "🛡️ <@"+mem.UserID+">")
 		default:
-			lines = append(lines, "• <@"+mem.UserID+">")
+			members = append(members, "<@"+mem.UserID+">")
 		}
 	}
-	return private("%s", strings.Join(lines, "\n"))
+	e := infoEmbed("Who's in "+m.Name, "")
+	e.Fields = append(e.Fields, listFields("Owner", owner)...)
+	e.Fields = append(e.Fields, listFields(fmt.Sprintf("Admins (%d)", len(admins)), admins)...)
+	e.Fields = append(e.Fields, listFields(fmt.Sprintf("Members (%d)", len(members)), members)...)
+	return addFooter(e, plural(len(ms), "member"), policyLabel(m.Invites))
 }
 
 func (b *Bot) groupKick(ctx context.Context, a actor, m storage.Membership, args groupArgs) groupReply {
 	target, _ := args.user("user")
 	if target == a.ID {
-		return private("To leave, use `/group leave`.")
+		return fail("To leave, use `/group leave`.")
 	}
 	r, err := b.store.RoleIn(ctx, m.ID, target)
 	if errors.Is(err, storage.ErrNotMember) {
-		return private("<@%s> isn't in **%s**.", target, escape(m.Name))
+		return fail("<@%s> isn't in **%s**.", target, escape(m.Name))
 	} else if err != nil {
 		slog.Error("look up member", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
 	if !canKick(m.Role, r) {
 		switch {
 		case r == storage.Owner:
-			return private("The owner can't be removed from **%s**.", escape(m.Name))
+			return fail("The owner can't be removed from **%s**.", escape(m.Name))
 		case m.Role == storage.Admin:
-			return private("Only the owner can remove admins from **%s**.", escape(m.Name))
+			return fail("Only the owner can remove admins from **%s**.", escape(m.Name))
 		}
-		return private("Only admins can remove members from **%s**.", escape(m.Name))
+		return fail("Only admins can remove members from **%s**.", escape(m.Name))
 	}
 	if err := b.store.RemoveMember(ctx, m.ID, target); err != nil {
 		slog.Error("remove member", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
-	return private("Removed <@%s> from **%s**.", target, escape(m.Name))
+	return show(successEmbed("Member removed", fmt.Sprintf("Removed <@%s> from **%s**.", target, escape(m.Name))))
 }
 
 func (b *Bot) groupRole(ctx context.Context, a actor, m storage.Membership, args groupArgs) groupReply {
 	if m.Role != storage.Owner {
-		return private("Only the owner of **%s** can change roles.", escape(m.Name))
+		return fail("Only the owner of **%s** can change roles.", escape(m.Name))
 	}
 	target, _ := args.user("user")
 	if target == a.ID {
-		return private("You're the owner. To hand that over, use `/group transfer`.")
+		return fail("You're the owner. To hand that over, use `/group transfer`.")
 	}
 	role := storage.Role(args.str("role"))
 	if role != storage.Admin && role != storage.Member {
-		return private("Pick admin or member.")
+		return fail("Pick admin or member.")
 	}
 	if err := b.store.SetRole(ctx, m.ID, target, role); errors.Is(err, storage.ErrNotMember) {
-		return private("<@%s> isn't in **%s**.", target, escape(m.Name))
+		return fail("<@%s> isn't in **%s**.", target, escape(m.Name))
 	} else if err != nil {
 		slog.Error("set role", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
 	article := "a"
 	if role == storage.Admin {
 		article = "an"
 	}
-	return private("<@%s> is now %s %s of **%s**.", target, article, roleLabel(role), escape(m.Name))
+	return show(successEmbed("🛡️ Role changed", fmt.Sprintf("<@%s> is now %s %s of **%s**.", target, article, roleLabel(role), escape(m.Name))))
 }
 
 func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args groupArgs) groupReply {
 	tz, hasTZ := args.opts["timezone"]
 	if (args.str("invites") != "" || hasTZ) && !canManage(m.Role) {
-		return private("Only admins can change **%s**'s settings.", escape(m.Name))
+		return fail("Only admins can change **%s**'s settings.", escape(m.Name))
 	}
 	scope := storage.GroupScope(m.ID)
 	if hasTZ {
@@ -475,17 +525,18 @@ func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args grou
 		if strings.EqualFold(zone, "UTC") {
 			zone = ""
 		} else if _, err := time.LoadLocation(zone); err != nil || zone == "" || zone == "Local" {
-			return private("I don't know the time zone %q, so nothing was changed. Pick one from the list, like `America/New_York`.", zone)
+			return show(withHint(errorEmbed(fmt.Sprintf("I don't know the time zone %q, so nothing was changed.", zone)),
+				"Pick one from the list, like America/New_York"))
 		}
 		if err := b.store.SetTimezone(ctx, scope, zone); err != nil {
 			slog.Error("set timezone", "err", err)
-			return private(groupErrorMessage)
+			return fail(groupErrorMessage)
 		}
 	}
 	if policy := args.str("invites"); policy != "" {
 		if err := b.store.SetInvitePolicy(ctx, m.ID, policy); err != nil {
 			slog.Error("set invite policy", "err", err)
-			return private(groupErrorMessage)
+			return fail(groupErrorMessage)
 		}
 		m.Invites = policy
 	}
@@ -497,54 +548,74 @@ func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args grou
 	if zone == "" {
 		zone = "UTC"
 	}
-	return private("⚙️ **%s**\nOwner: <@%s>\nMembers: %d of %d\nInvites: %s\nTime zone: %s (shows that only have an air date are announced at noon here)\nNew-episode pings: by DM to each follower",
-		escape(m.Name), m.OwnerID, m.Members, storage.MaxMembers, policyLabel(m.Invites), zone)
+	e := infoEmbed("⚙️ "+m.Name+" settings", "")
+	e.Fields = []*discordgo.MessageEmbedField{
+		field("Owner", "<@"+m.OwnerID+">", true),
+		field("Members", fmt.Sprintf("%d of %d", m.Members, storage.MaxMembers), true),
+		field("Invites", capitalize(policyLabel(m.Invites)), true),
+		field("Time zone", zone, true),
+		field("Pings", "By DM to each follower", true),
+	}
+	return show(addFooter(e, "Shows that only have an air date are announced at noon in this time zone"))
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	r := []rune(s)
+	return strings.ToUpper(string(r[0])) + string(r[1:])
 }
 
 func (b *Bot) groupRename(ctx context.Context, m storage.Membership, args groupArgs) groupReply {
 	if m.Role != storage.Owner {
-		return private("Only the owner can rename **%s**.", escape(m.Name))
+		return fail("Only the owner can rename **%s**.", escape(m.Name))
 	}
 	name, ok := cleanGroupName(args.str("name"))
 	if !ok {
-		return private("Group names need 1 to %d characters.", maxGroupNameLen)
+		return fail("Group names need 1 to %d characters.", maxGroupNameLen)
 	}
 	if err := b.store.RenameGroup(ctx, m.ID, name); err != nil {
 		slog.Error("rename group", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
-	return private("✏️ **%s** is now **%s**.", escape(m.Name), escape(name))
+	return show(successEmbed("✏️ Renamed to "+name, fmt.Sprintf("**%s** is now **%s**.", escape(m.Name), escape(name)))).about(name)
 }
 
 func (b *Bot) groupTransfer(ctx context.Context, a actor, m storage.Membership, args groupArgs) groupReply {
 	if m.Role != storage.Owner {
-		return private("Only the owner can hand over **%s**.", escape(m.Name))
+		return fail("Only the owner can hand over **%s**.", escape(m.Name))
 	}
 	target, _ := args.user("user")
 	if target == a.ID {
-		return private("You already own **%s**.", escape(m.Name))
+		return fail("You already own **%s**.", escape(m.Name))
 	}
 	if err := b.store.TransferOwnership(ctx, m.ID, target); errors.Is(err, storage.ErrNotMember) {
-		return private("<@%s> isn't in **%s**. Invite them first.", target, escape(m.Name))
+		return fail("<@%s> isn't in **%s**. Invite them first.", target, escape(m.Name))
 	} else if err != nil {
 		slog.Error("transfer group", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
-	return private("👑 <@%s> now owns **%s**. You're an admin.", target, escape(m.Name))
+	return show(successEmbed("👑 New owner", fmt.Sprintf("<@%s> now owns **%s**. You're an admin.", target, escape(m.Name))))
 }
 
 func (b *Bot) groupDeletePrompt(ctx context.Context, m storage.Membership) groupReply {
 	if m.Role != storage.Owner {
-		return private("Only the owner can delete **%s**.", escape(m.Name))
+		return fail("Only the owner can delete **%s**.", escape(m.Name))
 	}
 	saved, follows, err := b.store.GroupStats(ctx, m.ID)
 	if err != nil {
 		slog.Error("group stats", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
+	}
+	e := warnEmbed("🗑️ Delete "+m.Name+"?", "Its saved titles and follows go with it, for every member. This can't be undone.")
+	e.Fields = []*discordgo.MessageEmbedField{
+		field("Saved titles", strconv.Itoa(saved), true),
+		field("Follows", strconv.Itoa(follows), true),
+		field("Members", strconv.Itoa(m.Members), true),
 	}
 	return groupReply{
-		Content: fmt.Sprintf("Delete **%s**? Its %s and %s go with it, for all %s. This can't be undone.",
-			escape(m.Name), plural(saved, "saved title"), plural(follows, "follow"), plural(m.Members, "member")),
+		Embed: e,
 		Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 			discordgo.Button{Label: "Delete", Style: discordgo.DangerButton, CustomID: groupDeletePrefix + strconv.FormatInt(m.ID, 10)},
 			discordgo.Button{Label: "Cancel", Style: discordgo.SecondaryButton, CustomID: groupCancelID},
@@ -556,16 +627,27 @@ func (b *Bot) groupList(ctx context.Context, a actor) groupReply {
 	gs, err := b.store.GroupsOf(ctx, a.ID)
 	if err != nil {
 		slog.Error("list groups", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
 	if len(gs) == 0 {
-		return private("You're not in any groups yet. Make one with `/group create`, or join one with `/group join`.")
+		return show(withHint(infoEmbed("Your groups", "You're not in any groups yet."),
+			"Make one with /group create, or join one with /group join"))
 	}
-	lines := []string{"**Your groups**"}
+	active, err := b.store.ActiveList(ctx, a.ID)
+	if err != nil {
+		slog.Warn("load active list", "err", err)
+	}
+	lines := make([]string, 0, len(gs))
 	for _, g := range gs {
-		lines = append(lines, fmt.Sprintf("• **%s** · %s · %s", escape(g.Name), roleLabel(g.Role), plural(g.Members, "member")))
+		line := fmt.Sprintf("**%s** · %s · %s", escape(g.Name), roleLabel(g.Role), plural(g.Members, "member"))
+		if active == storage.GroupScope(g.ID) {
+			line = "▶️ " + line + " · active"
+		} else {
+			line = "• " + line
+		}
+		lines = append(lines, line)
 	}
-	return private("%s", strings.Join(lines, "\n"))
+	return show(addFooter(infoEmbed("Your groups", strings.Join(lines, "\n")), "Switch lists with /group use"))
 }
 
 // groupUse sets the user's active list: a group, or the default.
@@ -574,65 +656,72 @@ func (b *Bot) groupUse(ctx context.Context, a actor, value string) groupReply {
 	if value == "" || strings.EqualFold(value, defaultListValue) {
 		if err := b.store.SetActiveList(ctx, a.ID, ""); err != nil {
 			slog.Error("set active list", "err", err)
-			return private(groupErrorMessage)
+			return fail(groupErrorMessage)
 		}
-		return private("Your active list is back to the list where you are: the server's in a server, your own in DMs.")
+		return show(successEmbed("Back to the list where you are", "Your active list is back to the server's in a server, and your own in DMs."))
 	}
-	m, reply, ok := b.chooseGroup(ctx, a, value)
-	if !ok {
-		return reply
+	m, deny := b.chooseGroup(ctx, a, value)
+	if deny != "" {
+		return fail("%s", deny)
 	}
 	if err := b.store.SetActiveList(ctx, a.ID, storage.GroupScope(m.ID)); err != nil {
 		slog.Error("set active list", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 	}
-	return private("👥 Your active list is now **%s**, everywhere. `/pick`, `/vote`, `/watchlist`, `/follow`, `/schedule`, and `/search` use it unless you choose another with their `list` option.", escape(m.Name))
+	return show(successEmbed("👥 Now using "+m.Name, fmt.Sprintf("Your active list is now **%s**, everywhere. `/pick`, `/vote`, `/watchlist`, `/follow`, `/schedule`, and `/search` use it unless you choose another with their `list` option.", escape(m.Name)))).about(m.Name)
 }
 
 // groupButton handles a click on an invite or delete-confirmation button.
-func (b *Bot) groupButton(ctx context.Context, a actor, id string) groupReply {
+// card is the embed on the clicked message, if any, so an invite's card can
+// be updated in place.
+func (b *Bot) groupButton(ctx context.Context, a actor, id string, card *discordgo.MessageEmbed) groupReply {
+	expired := func() groupReply {
+		return groupReply{Embed: restyle(card, colorWarn, "⌛ Invite expired", "This invite has expired. Ask for a new one.", "Expires"), Update: true}
+	}
 	switch {
 	case strings.HasPrefix(id, groupJoinPrefix):
 		code := strings.TrimPrefix(id, groupJoinPrefix)
 		g, err := b.store.RedeemInvite(ctx, code, a.ID, b.now())
 		switch {
 		case err == nil:
-			return groupReply{Content: fmt.Sprintf("✅ <@%s> joined **%s**.", a.ID, escape(g.Name)), Update: true}
+			e := restyle(card, colorSuccess, "✅ "+a.Name+" joined "+g.Name, fmt.Sprintf("<@%s> joined **%s**.", a.ID, escape(g.Name)), "Expires")
+			setField(e, "Members", fmt.Sprintf("%d of %d", g.Members, storage.MaxMembers))
+			return groupReply{Embed: labelFooter(e, groupLabel(g.Name)), Update: true}
 		case errors.Is(err, storage.ErrInviteInvalid), errors.Is(err, storage.ErrNoGroup):
-			return groupReply{Content: "This invite has expired.", Update: true}
+			return expired()
 		}
 		if msg := joinError(err, g); msg != "" {
-			return private("%s", msg)
+			return fail("%s", msg)
 		}
 		slog.Error("join group", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 
 	case strings.HasPrefix(id, groupDeclinePrefix):
 		code := strings.TrimPrefix(id, groupDeclinePrefix)
 		inv, err := b.store.DeclineInvite(ctx, code, a.ID)
 		switch {
 		case err == nil:
-			name := "the group"
+			name, title := "the group", "Invite declined"
 			if g, err := b.store.Group(ctx, inv.GroupID); err == nil {
-				name = "**" + escape(g.Name) + "**"
+				name, title = "**"+escape(g.Name)+"**", "Invite to "+g.Name+" declined"
 			}
-			return groupReply{Content: fmt.Sprintf("<@%s> declined the invite to %s.", a.ID, name), Update: true}
+			return groupReply{Embed: restyle(card, colorWarn, title, fmt.Sprintf("<@%s> declined the invite to %s.", a.ID, name), "Expires"), Update: true}
 		case errors.Is(err, storage.ErrInviteNotForYou):
-			return private("This invite is for someone else.")
+			return fail("This invite is for someone else.")
 		case errors.Is(err, storage.ErrInviteInvalid):
-			return groupReply{Content: "This invite has expired.", Update: true}
+			return expired()
 		}
 		slog.Error("decline invite", "err", err)
-		return private(groupErrorMessage)
+		return fail(groupErrorMessage)
 
 	case strings.HasPrefix(id, groupDeletePrefix):
 		gid, err := strconv.ParseInt(strings.TrimPrefix(id, groupDeletePrefix), 10, 64)
 		if err != nil {
-			return private(groupErrorMessage)
+			return fail(groupErrorMessage)
 		}
 		// Check again: ownership may have changed since the prompt.
 		if r, err := b.store.RoleIn(ctx, gid, a.ID); err != nil || r != storage.Owner {
-			return groupReply{Content: "Only the owner can delete this group.", Update: true}
+			return groupReply{Embed: errorEmbed("Only the owner can delete this group."), Update: true}
 		}
 		g, err := b.store.Group(ctx, gid)
 		if err == nil {
@@ -640,14 +729,14 @@ func (b *Bot) groupButton(ctx context.Context, a actor, id string) groupReply {
 		}
 		if err != nil {
 			slog.Error("delete group", "err", err)
-			return groupReply{Content: groupErrorMessage, Update: true}
+			return groupReply{Embed: errorEmbed(groupErrorMessage), Update: true}
 		}
-		return groupReply{Content: fmt.Sprintf("🗑️ Deleted **%s**.", escape(g.Name)), Update: true}
+		return groupReply{Embed: successEmbed("🗑️ Deleted "+g.Name, fmt.Sprintf("**%s** and its lists are gone.", escape(g.Name))), Update: true}
 
 	case id == groupCancelID:
-		return groupReply{Content: "Cancelled. Nothing was deleted.", Update: true}
+		return groupReply{Embed: infoEmbed("Cancelled", "Nothing was deleted."), Update: true}
 	}
-	return private("Unknown button.")
+	return fail("Unknown button.")
 }
 
 // groupChoices offers the user's groups for a group option.

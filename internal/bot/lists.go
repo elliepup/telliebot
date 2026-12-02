@@ -98,9 +98,9 @@ func (b *Bot) resolveList(ctx context.Context, i *discordgo.InteractionCreate, v
 	case strings.EqualFold(value, defaultListValue):
 		return defaultList(i), ""
 	case value != "":
-		m, reply, ok := b.chooseGroup(ctx, actor{ID: u.ID}, value)
-		if !ok {
-			return list{}, reply.Content
+		m, deny := b.chooseGroup(ctx, actor{ID: u.ID}, value)
+		if deny != "" {
+			return list{}, deny
 		}
 		return list{Scope: storage.GroupScope(m.ID), Token: groupToken(m.ID), Name: m.Name}, ""
 	}
@@ -158,15 +158,7 @@ func listLabel(l list) string {
 
 // labelEmbed puts a group's name at the start of an embed's footer.
 func labelEmbed(e *discordgo.MessageEmbed, l list) *discordgo.MessageEmbed {
-	label := listLabel(l)
-	if label == "" {
-		return e
-	}
-	if e.Footer == nil {
-		e.Footer = &discordgo.MessageEmbedFooter{}
-	}
-	e.Footer.Text = truncate(label+" · "+e.Footer.Text, 2048)
-	return e
+	return labelFooter(e, listLabel(l))
 }
 
 // listOption is the list option added to commands that use a list.
@@ -200,13 +192,7 @@ func (b *Bot) listChoices(ctx context.Context, i *discordgo.InteractionCreate, t
 }
 
 // denyEphemeral answers an interaction that hasn't been acknowledged with
-// a message only the user sees.
+// an error only the user sees.
 func (b *Bot) denyEphemeral(i *discordgo.InteractionCreate, msg string) {
-	err := b.s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{Content: msg, Flags: discordgo.MessageFlagsEphemeral},
-	})
-	if err != nil {
-		slog.Error("respond", "err", err)
-	}
+	b.replyEmbed(i, errorEmbed(msg))
 }

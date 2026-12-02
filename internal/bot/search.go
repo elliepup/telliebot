@@ -231,7 +231,7 @@ func (b *Bot) handleSearch(i *discordgo.InteractionCreate, l list, value string)
 	if _, ok := kindOfID(value); !ok {
 		rs := b.searchTitles(ctx, value, b.kinds, commandSearchTimeout)
 		if len(rs) == 0 {
-			b.reply(i, fmt.Sprintf("🔍 Nothing found for “%s”.", escape(truncate(value, 100))), nil)
+			b.reply(i, labelEmbed(searchMissEmbed(value), l), nil)
 			return
 		}
 		key = rs[0].ID
@@ -240,13 +240,7 @@ func (b *Bot) handleSearch(i *discordgo.InteractionCreate, l list, value string)
 	res, err := b.lookup(ctx, key)
 	if err != nil {
 		slog.Warn("look up title", "id", key, "err", err)
-		msg := "Couldn't find that title."
-		if m, ok := rateLimitMessage(err); ok {
-			msg = m
-		} else if !errors.Is(err, pick.ErrNoResults) {
-			msg = catalogErrorMessage
-		}
-		b.reply(i, msg, nil)
+		b.reply(i, labelEmbed(lookupErrorEmbed(err), l), nil)
 		return
 	}
 
@@ -279,4 +273,10 @@ func searchEmbed(r pick.Result) *discordgo.MessageEmbed {
 	footer = append(footer, "via "+r.Source)
 	e.Footer = &discordgo.MessageEmbedFooter{Text: strings.Join(footer, " · ")}
 	return e
+}
+
+// searchMissEmbed says nothing matched a search, and what to try.
+func searchMissEmbed(query string) *discordgo.MessageEmbed {
+	e := warnEmbed("🔍 Nothing found", fmt.Sprintf("Nothing matched “%s”.", escape(truncate(query, 100))))
+	return withHint(e, "Check the spelling, or pick a suggestion as you type")
 }
