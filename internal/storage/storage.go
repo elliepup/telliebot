@@ -118,6 +118,16 @@ var migrations = []string{
 		user_id      TEXT PRIMARY KEY,
 		active_scope TEXT NOT NULL DEFAULT '' -- '' means the list where you are
 	);`,
+
+	// 5: how each person hears about new episodes, per list.
+	`CREATE TABLE notify_prefs (
+		user_id   TEXT NOT NULL,
+		scope     TEXT NOT NULL,             -- guild:<id> | group:<id>
+		mode      TEXT NOT NULL DEFAULT '',  -- dm | channel | both; '' for the list's default
+		dm_failed INTEGER NOT NULL DEFAULT 0, -- 0 working, 1 failed, 2 failed and they've been told
+		PRIMARY KEY (user_id, scope)
+	);
+	CREATE INDEX notify_prefs_scope ON notify_prefs(scope);`,
 }
 
 // Store is a SQLite-backed store. It is safe for concurrent use.

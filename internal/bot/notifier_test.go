@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,11 +28,24 @@ type sent struct {
 type fakeDiscord struct {
 	mu   sync.Mutex
 	sent []sent
+	// closed are users whose DMs are closed to the bot.
+	closed map[string]bool
+	// down makes every send fail, like a network error.
+	down bool
 }
 
 func (f *fakeDiscord) ChannelMessageSendComplex(ch string, m *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.down {
+		return nil, errors.New("connection reset")
+	}
+	if u, ok := strings.CutPrefix(ch, "dm-"); ok && f.closed[u] {
+		return nil, &discordgo.RESTError{
+			Response: &http.Response{Status: "403 Forbidden"},
+			Message:  &discordgo.APIErrorMessage{Code: discordgo.ErrCodeCannotSendMessagesToThisUser, Message: "Cannot send messages to this user"},
+		}
+	}
 	f.sent = append(f.sent, sent{ch, m})
 	return &discordgo.Message{}, nil
 }

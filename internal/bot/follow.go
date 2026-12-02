@@ -119,7 +119,7 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 	}
 
 	// Group pings go by DM, since a group's members can be anywhere.
-	where := "By DM"
+	where, offerDM := "By DM", false
 	if l.isGroup() {
 		where = "By DM, to each follower in the group"
 	} else if i.GuildID != "" {
@@ -132,11 +132,13 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 		if err != nil {
 			slog.Warn("load settings", "err", err)
 		}
-		if st.ChannelID != "" {
-			where = "<#" + st.ChannelID + ">"
-		} else {
-			where = "In a channel, once one is set with `/notifications`"
+		p, err := b.store.NotifyPref(ctx, user.ID, scope)
+		if err != nil {
+			slog.Warn("load notify pref", "err", err)
 		}
+		dm, mention := delivery(scope, p, st.ChannelID != "")
+		where = describeDelivery(dm, mention, st.ChannelID)
+		offerDM = !dm
 	}
 
 	e := successEmbed("🔔 Following "+item.Title, "You'll be pinged when new episodes air.")
@@ -163,6 +165,9 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, l list
 			Emoji:    &discordgo.ComponentEmoji{Name: "🔕"},
 		},
 	}}
+	if offerDM {
+		unfollow.Components = append(unfollow.Components, dmMeButton())
+	}
 	return e, []discordgo.MessageComponent{unfollow}
 }
 
@@ -388,7 +393,7 @@ func settingsEmbed(st storage.Settings, inGuild bool, notes []string) *discordgo
 		field("Channel", where, true),
 		field("Time zone", tz, true),
 	}
-	return addFooter(e, "Shows that only have an air date are announced at noon in this time zone")
+	return addFooter(e, "Shows that only have an air date are announced at noon in this time zone", "Each person can switch to DMs with /notify-me")
 }
 
 // commonZones are offered by /notifications timezone autocomplete. Any
