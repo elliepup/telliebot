@@ -84,6 +84,12 @@ Follow a show or anime that's still airing to get pinged when new episodes come 
   show or anime (type to search, or pick from the watchlist), and `/unfollow title:` stops it
 - Each person follows for themselves. In a server, one message goes to the notification channel
   and pings everyone following that title. In DMs, the bot DMs you
+- `/notify-me how:` lets each person choose, per list, to get a **DM**, a **channel ping**, or
+  **both**. Servers default to the channel and groups to DMs. On its own, `/notify-me` shows your
+  setting for every list. Follow confirmations in a server also have a 📬 **DM me instead** button
+- Choosing DMs sends a test DM first. If the bot can't DM you, nothing changes and you're told how
+  to allow DMs from server members. If DMs stop working later, you're pinged in the server's
+  channel instead, and told the next time you use the bot. With no channel set, followers get DMs
 - `/following` shows what you follow, soonest next episode first, with a menu to unfollow any of
   them. Only you see it
 - `/schedule` shows the coming week's episodes for everything followed in the server (or DM)
@@ -120,7 +126,8 @@ is in and in DMs.
 **Using a group's list**
 
 - `/group use group:` makes a group your **active list**, everywhere. `/pick`, `/vote`,
-  `/watchlist`, `/follow`, `/unfollow`, `/following`, `/schedule`, and `/search` then use it. Choose "This
+  `/watchlist`, `/follow`, `/unfollow`, `/following`, `/schedule`, `/search`, and `/notify-me` then
+  use it. Choose "This
   server's list" (or "Your own list" in DMs) to go back
 - Those commands also take a `list:` option, to use another list just once
 - Cards show which group they're for in the footer, and their buttons keep acting on that group's

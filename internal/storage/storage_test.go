@@ -199,3 +199,55 @@ func TestRandomFromWatchlistN(t *testing.T) {
 		t.Fatalf("other scope should be empty, got %d", len(rs))
 	}
 }
+
+func TestNotifyPrefs(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+
+	if p, err := s.NotifyPref(ctx, "u1", "guild:1"); err != nil || p.Mode != NotifyDefault || p.DMFailed {
+		t.Fatalf("unset: %+v %v", p, err)
+	}
+	if err := s.SetNotifyMode(ctx, "u1", "guild:1", NotifyDM); err != nil {
+		t.Fatal(err)
+	}
+	// A failure for someone with no setting keeps their default.
+	if err := s.MarkDMFailed(ctx, "u2", "group:5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkDMFailed(ctx, "u1", "guild:1"); err != nil {
+		t.Fatal(err)
+	}
+	prefs, _ := s.NotifyPrefs(ctx, "guild:1")
+	if p := prefs["u1"]; p.Mode != NotifyDM || !p.DMFailed {
+		t.Errorf("u1: %+v", p)
+	}
+	if p, _ := s.NotifyPref(ctx, "u2", "group:5"); p.Mode != NotifyDefault || !p.DMFailed {
+		t.Errorf("u2: %+v", p)
+	}
+
+	// They're told once.
+	if got, err := s.TakeDMFailures(ctx, "u1"); err != nil || len(got) != 1 || got[0] != "guild:1" {
+		t.Fatalf("take: %v %v", got, err)
+	}
+	if got, _ := s.TakeDMFailures(ctx, "u1"); len(got) != 0 {
+		t.Errorf("told twice: %v", got)
+	}
+	// Failing again while told doesn't tell them again.
+	s.MarkDMFailed(ctx, "u1", "guild:1")
+	if got, _ := s.TakeDMFailures(ctx, "u1"); len(got) != 0 {
+		t.Errorf("told again: %v", got)
+	}
+	if p, _ := s.NotifyPref(ctx, "u1", "guild:1"); !p.DMFailed {
+		t.Error("still failed until they choose again")
+	}
+
+	// Choosing again clears the failure.
+	s.SetNotifyMode(ctx, "u1", "guild:1", NotifyBoth)
+	if p, _ := s.NotifyPref(ctx, "u1", "guild:1"); p.Mode != NotifyBoth || p.DMFailed {
+		t.Errorf("after choosing: %+v", p)
+	}
+	all, _ := s.NotifyPrefsOf(ctx, "u1")
+	if len(all) != 1 || all["guild:1"].Mode != NotifyBoth {
+		t.Errorf("prefs of u1: %+v", all)
+	}
+}

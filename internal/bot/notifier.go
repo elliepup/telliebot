@@ -184,17 +184,19 @@ func (b *Bot) groupName(ctx context.Context, scope string) (string, bool) {
 	return g.Name, true
 }
 
-// dm sends a message to a user's DMs.
-func (b *Bot) dm(userID string, msg *discordgo.MessageSend) {
+// dm sends a message to a user's DMs. Failures are logged and returned.
+func (b *Bot) dm(userID string, msg *discordgo.MessageSend) error {
 	ch, err := b.msg.UserChannelCreate(userID)
 	if err != nil {
 		slog.Warn("open DM", "user", userID, "err", err)
-		return
+		return err
 	}
 	if _, err := b.msg.ChannelMessageSendComplex(ch.ID, msg); err != nil {
 		// Usually DMs closed to the bot.
 		slog.Warn("send DM", "user", userID, "err", err)
+		return err
 	}
+	return nil
 }
 
 // announceDue sends every announcement whose time has come.
@@ -269,31 +271,66 @@ func loadLocation(tz string) *time.Location {
 	return loc
 }
 
-// announce posts one new-episode message to a scope, pinging its followers.
+// announce tells a scope's followers about a new episode. Each follower
+// gets a DM, a mention in the notification channel, or both, by their
+// setting. Mentions are batched into as few channel messages as Discord
+// allows. A server follower whose DM fails is mentioned instead.
 func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
 	followers, err := b.store.Followers(ctx, d.Scope, d.Item.ID)
 	if err != nil || len(followers) == 0 {
 		return
 	}
 	embed := []*discordgo.MessageEmbed{episodeEmbed(d.Item, d.Episode)}
-	if name, ok := b.groupName(ctx, d.Scope); ok {
-		// A group's members can be anywhere, so each follower gets a DM.
-		for _, u := range followers {
-			b.dm(u, &discordgo.MessageSend{
-				Content:         "👥 **" + escape(name) + "**",
-				Embeds:          embed,
-				AllowedMentions: &discordgo.MessageAllowedMentions{},
-			})
-		}
-		return
-	}
-	if !strings.HasPrefix(d.Scope, "guild:") {
+	if !storage.IsGuildScope(d.Scope) && !isGroupScope(d.Scope) {
+		// Someone's own list, from DMs.
 		b.post(ctx, d.Scope, &discordgo.MessageSend{Embeds: embed, AllowedMentions: &discordgo.MessageAllowedMentions{}})
 		return
 	}
+
+	prefs, err := b.store.NotifyPrefs(ctx, d.Scope)
+	if err != nil {
+		slog.Warn("load notify prefs; using defaults", "scope", d.Scope, "err", err)
+	}
+	channelID := ""
+	if storage.IsGuildScope(d.Scope) {
+		st, err := b.store.Settings(ctx, d.Scope)
+		if err != nil {
+			slog.Warn("load settings", "scope", d.Scope, "err", err)
+		}
+		channelID = st.ChannelID
+	}
+
+	var mention []string
+	label := b.scopeLabel(ctx, d.Scope)
+	for _, u := range followers {
+		dm, ping := delivery(d.Scope, prefs[u], channelID != "")
+		if dm {
+			err := b.dm(u, &discordgo.MessageSend{
+				Content:         label,
+				Embeds:          embed,
+				AllowedMentions: &discordgo.MessageAllowedMentions{},
+			})
+			if err != nil {
+				if cannotDM(err) {
+					if err := b.store.MarkDMFailed(ctx, u, d.Scope); err != nil {
+						slog.Warn("record DM failure", "err", err)
+					}
+				}
+				// Don't lose the episode: ping them in the channel instead.
+				ping = ping || channelID != ""
+			}
+		}
+		if ping {
+			mention = append(mention, u)
+		}
+	}
+	if len(mention) == 0 {
+		return
+	}
+
 	// Discord allows 100 mentioned users and 2000 characters per message,
 	// so big follower lists are pinged across several messages.
-	for k, batch := range batches(followers, mentionBatch) {
+	for k, batch := range batches(mention, mentionBatch) {
 		mentions := make([]string, len(batch))
 		for n, u := range batch {
 			mentions[n] = "<@" + u + ">"

@@ -73,6 +73,10 @@ func (b *Bot) onComponent(i *discordgo.InteractionCreate) {
 		if l, rest, ok := listed(wlRemoveID); ok {
 			b.handleWatchlistRemove(i, l, rest, i.MessageComponentData().Values)
 		}
+	case id == dmMeID:
+		if l, _, ok := listed(dmMeID); ok {
+			b.handleDMMe(i, l)
+		}
 	case strings.HasPrefix(id, unfollowSelectID):
 		if l, _, ok := listed(unfollowSelectID); ok {
 			b.handleUnfollowSelect(i, l, i.MessageComponentData().Values)

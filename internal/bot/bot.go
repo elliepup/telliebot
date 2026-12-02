@@ -254,6 +254,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 				{Type: str, Name: "timezone", Description: "Your time zone, like America/New_York", Autocomplete: true},
 			},
 		},
+		notifyMeCommandDef(),
 		groupCommandDef(),
 	}
 }
@@ -315,8 +316,14 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 			b.handleSchedule(i, l)
 		case "notifications":
 			b.handleNotifications(i, data.Options)
+		case "notify-me":
+			b.handleNotifyMe(i, l, stringOption(data.Options, "how"))
 		case "group":
 			b.handleGroup(i)
+		}
+		// /notify-me shows any DM trouble itself.
+		if data.Name != "notify-me" {
+			b.tellDMFailures(i)
 		}
 
 	case discordgo.InteractionApplicationCommandAutocomplete:
@@ -332,6 +339,7 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 var usesList = map[string]bool{
 	"pick": true, "vote": true, "watchlist": true, "follow": true,
 	"unfollow": true, "following": true, "search": true, "schedule": true,
+	"notify-me": true,
 }
 
 // stringOption returns a string option's value, or "" if it wasn't given.

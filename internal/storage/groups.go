@@ -444,7 +444,7 @@ func (s *Store) DeleteGroup(ctx context.Context, groupID int64) error {
 	// Lists aren't tied to groups by foreign key, since every kind of scope
 	// shares them.
 	scope := GroupScope(groupID)
-	for _, table := range []string{"watchlist", "seen", "follows", "notified", "scope_settings"} {
+	for _, table := range []string{"watchlist", "seen", "follows", "notified", "scope_settings", "notify_prefs"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE scope = ?`, scope); err != nil {
 			return err
 		}
