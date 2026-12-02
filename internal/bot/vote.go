@@ -151,9 +151,9 @@ func (v *vote) activeView() (string, []*discordgo.MessageEmbed, []discordgo.Mess
 	if len(v.order) > 0 {
 		names := make([]string, 0, len(v.order))
 		for _, id := range v.order {
-			names = append(names, escape(v.names[id]))
+			names = append(names, v.names[id])
 		}
-		fmt.Fprintf(&content, "\n✅ %d voted: %s", len(v.order), strings.Join(names, ", "))
+		fmt.Fprintf(&content, "\n✅ %d voted: %s", len(v.order), nameList(names, maxListedVoters))
 	}
 
 	embeds := make([]*discordgo.MessageEmbed, 0, len(v.options))
@@ -204,13 +204,13 @@ func (v *vote) finalView(intN func(int) int) (string, []*discordgo.MessageEmbed,
 	voters := make([][]string, len(v.options))
 	for _, id := range v.order {
 		opt := v.ballots[id]
-		voters[opt] = append(voters[opt], escape(v.names[id]))
+		voters[opt] = append(voters[opt], v.names[id])
 	}
 	var lines []string
 	for n, r := range v.options {
 		line := fmt.Sprintf("%s **%s** · %s", numberEmoji[n], escape(truncate(r.Title, 60)), plural(counts[n], "vote"))
 		if len(voters[n]) > 0 {
-			line += " (" + strings.Join(voters[n], ", ") + ")"
+			line += " (" + nameList(voters[n], maxListedVoters/len(v.options)) + ")"
 		}
 		if n == win {
 			line += " 🏆"
@@ -528,4 +528,23 @@ func (b *Bot) voteOptions(pickOpts []*discordgo.ApplicationCommandOption) []*dis
 		},
 	}
 	return append(opts, pickOpts...)
+}
+
+// maxListedVoters caps how many voters' names a vote message lists, so a
+// busy vote stays inside Discord's 2000-character content and 4096-character
+// embed limits. Display names are at most 32 characters, 64 once escaped.
+const maxListedVoters = 20
+
+// nameList joins up to limit names, escaped, and counts the rest.
+func nameList(names []string, limit int) string {
+	limit = min(max(limit, 1), len(names))
+	shown := make([]string, limit)
+	for k, n := range names[:limit] {
+		shown[k] = escape(truncate(n, 32))
+	}
+	out := strings.Join(shown, ", ")
+	if rest := len(names) - limit; rest > 0 {
+		out += fmt.Sprintf(" and %d more", rest)
+	}
+	return out
 }

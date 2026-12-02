@@ -577,6 +577,7 @@ func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args grou
 	if err != nil {
 		slog.Warn("load settings", "err", err)
 	}
+	b.recheckChannel(ctx, scope, &st)
 	return show(groupSettingsEmbed(m, st))
 }
 

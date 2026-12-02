@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -63,6 +64,9 @@ func channelFailure(err error) (reason string, ok bool) {
 // cache. ok is false when they can't be worked out, in which case callers
 // carry on without checking.
 func (b *Bot) botPermsIn(channelID string) (perms int64, ok bool) {
+	if b.permsIn != nil {
+		return b.permsIn(channelID)
+	}
 	if b.s == nil || b.s.State == nil || b.s.State.User == nil {
 		return 0, false
 	}
@@ -72,6 +76,25 @@ func (b *Bot) botPermsIn(channelID string) (perms int64, ok bool) {
 		return 0, false
 	}
 	return perms, true
+}
+
+// recheckChannel clears a recorded failure to post in a channel once the
+// bot can post there again, so fixing its permissions is enough to bring
+// alerts back. A deleted channel has to be replaced, so it's left alone.
+func (b *Bot) recheckChannel(ctx context.Context, scope string, st *storage.Settings) {
+	if st.ChannelError == "" || st.ChannelError == storage.ChannelDeleted {
+		return
+	}
+	perms, ok := b.botPermsIn(st.ChannelID)
+	if !ok || missingPerms(perms) != nil {
+		return
+	}
+	if err := b.store.ClearChannelFailure(ctx, scope); err != nil {
+		slog.Warn("clear channel failure", "err", err)
+		return
+	}
+	slog.Info("notification channel works again", "scope", scope, "channel", st.ChannelID)
+	st.ChannelError, st.ChannelErrorAt = "", time.Time{}
 }
 
 // cantPostMessage explains that the bot lacks permissions in a channel.
@@ -93,9 +116,9 @@ func channelProblem(st storage.Settings) string {
 	case storage.ChannelDeleted:
 		return fmt.Sprintf("⚠️ The notification channel was deleted%s. Until you pick a new one, alerts go out by DM.", when)
 	case storage.ChannelNoAccess:
-		return fmt.Sprintf("⚠️ I couldn't see <#%s>%s. Give me **View Channel** there, or pick another channel. Until then, alerts go out by DM.", st.ChannelID, when)
+		return fmt.Sprintf("⚠️ I couldn't see <#%s>%s. Give me **View Channel** there, or pick another channel. Until then, alerts go out by DM; once I can see it again, they go back there on their own.", st.ChannelID, when)
 	}
-	return fmt.Sprintf("⚠️ I couldn't post in <#%s>%s: I'm missing permission to send messages or embeds there. Fix my permissions, or pick another channel. Until then, alerts go out by DM.", st.ChannelID, when)
+	return fmt.Sprintf("⚠️ I couldn't post in <#%s>%s: I'm missing permission to send messages or embeds there. Fix my permissions, or pick another channel. Until then, alerts go out by DM; once I can post there again, they go back there on their own.", st.ChannelID, when)
 }
 
 // channelWarning is the one-time public notice in a server whose channel

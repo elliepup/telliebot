@@ -341,6 +341,7 @@ func (b *Bot) announce(ctx context.Context, scope string, eps []storage.Schedule
 	if err != nil {
 		slog.Warn("load settings", "scope", scope, "err", err)
 	}
+	b.recheckChannel(ctx, scope, &st)
 	channelID := st.Channel()
 	// A group's channel is in one server, and its members may not all be
 	// there. A mention can't reach them, so they get a DM instead.
@@ -454,15 +455,36 @@ func (b *Bot) dmCards(userID, label string, cards []*discordgo.MessageEmbed) err
 	return nil
 }
 
-// chunks splits cards into groups of at most size.
+// chunks splits cards into messages of at most size.
 func chunks(cards []*discordgo.MessageEmbed, size int) [][]*discordgo.MessageEmbed {
 	var out [][]*discordgo.MessageEmbed
 	for len(cards) > size {
-		out = append(out, cards[:size])
+		out = append(out, distinctURLs(cards[:size]))
 		cards = cards[size:]
 	}
 	if len(cards) > 0 {
-		out = append(out, cards)
+		out = append(out, distinctURLs(cards))
+	}
+	return out
+}
+
+// distinctURLs drops repeated URLs from one message's cards. Discord merges
+// embeds that share a URL into the first, so two episodes of one show
+// would otherwise show as one card. Cards are copied, not changed.
+func distinctURLs(cards []*discordgo.MessageEmbed) []*discordgo.MessageEmbed {
+	out := make([]*discordgo.MessageEmbed, len(cards))
+	seen := map[string]bool{}
+	for k, c := range cards {
+		out[k] = c
+		if c.URL == "" {
+			continue
+		}
+		if seen[c.URL] {
+			cp := *c
+			cp.URL = ""
+			out[k] = &cp
+		}
+		seen[c.URL] = true
 	}
 	return out
 }

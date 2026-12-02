@@ -17,4 +17,7 @@ COPY --from=build /out/telliebot /telliebot
 # by the nonroot user (65532), gives a fresh named volume the same ownership.
 COPY --from=build --chown=65532:65532 /out/data /data
 ENV DB_PATH=/data/telliebot.db
+# An empty DB_PATH in .env overrides the line above, and the bot then uses
+# telliebot.db in the working directory, so make that the volume too.
+WORKDIR /data
 ENTRYPOINT ["/telliebot"]
