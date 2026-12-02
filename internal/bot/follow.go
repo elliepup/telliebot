@@ -386,6 +386,7 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 		b.reply(i, withHint(errorEmbed("Couldn't load the settings."), "Try again in a sec"), nil)
 		return
 	}
+	b.recheckChannel(ctx, scope, &st)
 	b.reply(i, settingsEmbed(st, i.GuildID != "", notes), nil)
 }
 

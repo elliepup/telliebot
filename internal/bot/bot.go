@@ -83,8 +83,11 @@ type Bot struct {
 	votesMu sync.Mutex
 	votes   map[string]*vote // open votes by ID
 
-	search       *searcher
-	msg          messenger        // b.s, swapped out in tests
+	search *searcher
+	msg    messenger // b.s, swapped out in tests
+	// permsIn returns the bot's permissions in a channel. nil uses the
+	// gateway cache; tests set it.
+	permsIn      func(channelID string) (int64, bool)
 	now          func() time.Time // time.Now, swapped out in tests
 	stopNotifier context.CancelFunc
 	notifierDone chan struct{}
