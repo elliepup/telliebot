@@ -98,7 +98,7 @@ func TestMapButtonsMarksSaved(t *testing.T) {
 	comps := decodedRow(t, buttonRow(request{Mood: "cozy"}, &pick.Result{ID: "anilist:5"}, false))
 	out := mapButtons(comps, func(btn discordgo.Button) discordgo.Button {
 		if btn.CustomID == savePrefix+"anilist:5" {
-			return savedButton("anilist:5")
+			return savedButton("anilist:5", "")
 		}
 		return btn
 	})
@@ -118,7 +118,7 @@ func TestEscape(t *testing.T) {
 }
 
 func TestWatchlistViewEmpty(t *testing.T) {
-	embed, comps := watchlistView(nil, 0, "")
+	embed, comps := watchlistView(nil, 0, "", list{})
 	if !strings.Contains(embed.Description, "Nothing saved") || len(comps) != 0 {
 		t.Fatalf("empty view: %q, %d components", embed.Description, len(comps))
 	}
@@ -138,7 +138,7 @@ func TestWatchlistViewFitsDiscordLimits(t *testing.T) {
 			AddedAt: time.Now(),
 		})
 	}
-	embed, comps := watchlistView(entries, 40, "movie")
+	embed, comps := watchlistView(entries, 40, "movie", list{})
 
 	if n := len(embed.Description); n > 4096 {
 		t.Fatalf("description is %d chars (max 4096)", n)

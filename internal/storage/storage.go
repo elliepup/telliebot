@@ -2,7 +2,8 @@
 // SQLite.
 //
 // Lists are keyed by a scope string: "guild:<id>" for a server (shared by
-// everyone in it) or "user:<id>" for DMs. Titles are keyed by pick.Result.ID.
+// everyone in it), "user:<id>" for DMs, or "group:<id>" for a group.
+// Titles are keyed by pick.Result.ID.
 package storage
 
 import (
@@ -84,6 +85,38 @@ var migrations = []string{
 		scope      TEXT PRIMARY KEY,
 		channel_id TEXT NOT NULL DEFAULT '',
 		timezone   TEXT NOT NULL DEFAULT ''
+	);`,
+
+	// 3: groups. A group's lists use the scope "group:<id>".
+	`CREATE TABLE groups (
+		id         INTEGER PRIMARY KEY,
+		name       TEXT NOT NULL,
+		owner_id   TEXT NOT NULL,
+		invites    TEXT NOT NULL DEFAULT 'admins', -- who can invite: admins | anyone
+		created_at INTEGER NOT NULL
+	);
+	CREATE TABLE group_members (
+		group_id  INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+		user_id   TEXT NOT NULL,
+		role      TEXT NOT NULL, -- owner | admin | member
+		joined_at INTEGER NOT NULL,
+		PRIMARY KEY (group_id, user_id)
+	);
+	CREATE INDEX group_members_user ON group_members(user_id);
+	CREATE TABLE group_invites (
+		code       TEXT PRIMARY KEY,
+		group_id   INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+		inviter_id TEXT NOT NULL,
+		invitee_id TEXT NOT NULL DEFAULT '', -- '' for a code anyone can use
+		uses_left  INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL
+	);
+	CREATE INDEX group_invites_group ON group_invites(group_id);`,
+
+	// 4: each user's active list, set with /group use.
+	`CREATE TABLE user_prefs (
+		user_id      TEXT PRIMARY KEY,
+		active_scope TEXT NOT NULL DEFAULT '' -- '' means the list where you are
 	);`,
 }
 

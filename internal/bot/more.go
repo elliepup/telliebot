@@ -31,14 +31,14 @@ func kindOfID(id string) (pick.Kind, bool) {
 // was asked for; mood, length, and era are dropped because recommendation
 // lists are too short to filter that hard. Reroll still uses the original
 // request, so it gets you out of a "more like this" chain.
-func (b *Bot) handleMore(i *discordgo.InteractionCreate, key string) {
+func (b *Bot) handleMore(i *discordgo.InteractionCreate, l list, key string) {
 	if !b.ack(i, discordgo.InteractionResponseDeferredMessageUpdate) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
 
-	scope := scopeOf(i)
+	scope := l.Scope
 	title := b.title(ctx, key)
 
 	kind, _ := kindOfID(key)
@@ -52,6 +52,7 @@ func (b *Bot) handleMore(i *discordgo.InteractionCreate, key string) {
 	if !ok {
 		req = request{Mood: mood.Surprise.Key, Kind: kindAny}
 	}
+	req.List = l.Token
 	f := similarFilters(req, key)
 	if seen, err := b.store.SeenKeys(ctx, scope); err != nil {
 		slog.Warn("load seen list; recommending without it", "err", err)
@@ -84,7 +85,7 @@ func (b *Bot) handleMore(i *discordgo.InteractionCreate, key string) {
 	}
 
 	note := fmt.Sprintf("✨ More like **%s**", escape(title))
-	embeds := []*discordgo.MessageEmbed{similarEmbed(res, title, req)}
+	embeds := []*discordgo.MessageEmbed{labelEmbed(similarEmbed(res, title, req), l)}
 	components := pickComponents(req, &res, saved)
 	edit := &discordgo.WebhookEdit{Content: &note, Embeds: &embeds, Components: &components}
 	if _, err := b.s.InteractionResponseEdit(i.Interaction, edit); err != nil {

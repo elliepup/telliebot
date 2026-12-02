@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,6 +141,13 @@ func (b *Bot) maybeEnd(ctx context.Context, key string) {
 		return
 	}
 	title := b.title(ctx, key)
+	// Group followers are told one by one, so note who they are before the
+	// follows go.
+	followers, err := b.store.FollowersByScope(ctx, key)
+	if err != nil {
+		slog.Warn("followers", "id", key, "err", err)
+		return
+	}
 	scopes, err := b.store.DropFollows(ctx, key)
 	if err != nil {
 		slog.Warn("drop follows", "id", key, "err", err)
@@ -148,7 +156,44 @@ func (b *Bot) maybeEnd(ctx context.Context, key string) {
 	slog.Info("title ended; unfollowed", "id", key, "scopes", len(scopes))
 	msg := fmt.Sprintf("🏁 **%s** has finished airing, so it's no longer followed here.", escape(title))
 	for _, sc := range scopes {
+		if name, ok := b.groupName(ctx, sc); ok {
+			gmsg := fmt.Sprintf("🏁 **%s** has finished airing, so it's no longer followed in **%s**.", escape(title), escape(name))
+			for _, u := range followers[sc] {
+				b.dm(u, &discordgo.MessageSend{Content: gmsg, AllowedMentions: &discordgo.MessageAllowedMentions{}})
+			}
+			continue
+		}
 		b.post(ctx, sc, &discordgo.MessageSend{Content: msg, AllowedMentions: &discordgo.MessageAllowedMentions{}})
+	}
+}
+
+// groupName returns the group's name if scope is a group's.
+func (b *Bot) groupName(ctx context.Context, scope string) (string, bool) {
+	s, ok := strings.CutPrefix(scope, "group:")
+	if !ok {
+		return "", false
+	}
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return "", false
+	}
+	g, err := b.store.Group(ctx, id)
+	if err != nil {
+		return "a group", true
+	}
+	return g.Name, true
+}
+
+// dm sends a message to a user's DMs.
+func (b *Bot) dm(userID string, msg *discordgo.MessageSend) {
+	ch, err := b.msg.UserChannelCreate(userID)
+	if err != nil {
+		slog.Warn("open DM", "user", userID, "err", err)
+		return
+	}
+	if _, err := b.msg.ChannelMessageSendComplex(ch.ID, msg); err != nil {
+		// Usually DMs closed to the bot.
+		slog.Warn("send DM", "user", userID, "err", err)
 	}
 }
 
@@ -231,6 +276,17 @@ func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
 		return
 	}
 	embed := []*discordgo.MessageEmbed{episodeEmbed(d.Item, d.Episode)}
+	if name, ok := b.groupName(ctx, d.Scope); ok {
+		// A group's members can be anywhere, so each follower gets a DM.
+		for _, u := range followers {
+			b.dm(u, &discordgo.MessageSend{
+				Content:         "👥 **" + escape(name) + "**",
+				Embeds:          embed,
+				AllowedMentions: &discordgo.MessageAllowedMentions{},
+			})
+		}
+		return
+	}
 	if !strings.HasPrefix(d.Scope, "guild:") {
 		b.post(ctx, d.Scope, &discordgo.MessageSend{Embeds: embed, AllowedMentions: &discordgo.MessageAllowedMentions{}})
 		return

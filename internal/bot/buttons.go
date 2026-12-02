@@ -24,29 +24,70 @@ const (
 
 func (b *Bot) onComponent(i *discordgo.InteractionCreate) {
 	id := i.MessageComponentData().CustomID
+
+	// Buttons that act on a list carry its token; check the clicker may use
+	// that list before doing anything.
+	listed := func(prefix string) (list, string, bool) {
+		tok, rest := splitList(strings.TrimPrefix(id, prefix))
+		ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+		defer cancel()
+		l, deny := b.clickList(ctx, i, tok)
+		if deny != "" {
+			b.denyEphemeral(i, deny)
+			return list{}, "", false
+		}
+		return l, rest, true
+	}
+
 	switch {
 	case strings.HasPrefix(id, rerollPrefix+":"):
-		if req, ok := parseCustomID(id); ok {
-			b.respond(i, discordgo.InteractionResponseDeferredMessageUpdate, req)
+		req, ok := parseCustomID(id)
+		if !ok {
+			return
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+		l, deny := b.clickList(ctx, i, req.List)
+		cancel()
+		if deny != "" {
+			b.denyEphemeral(i, deny)
+			return
+		}
+		b.respond(i, discordgo.InteractionResponseDeferredMessageUpdate, req, l, "")
 	case strings.HasPrefix(id, seenPrefix):
-		b.handleSeen(i, strings.TrimPrefix(id, seenPrefix))
+		if l, rest, ok := listed(seenPrefix); ok {
+			b.handleSeen(i, l, rest)
+		}
 	case strings.HasPrefix(id, savePrefix):
-		b.handleSave(i, strings.TrimPrefix(id, savePrefix))
+		if l, rest, ok := listed(savePrefix); ok {
+			b.handleSave(i, l, rest)
+		}
 	case strings.HasPrefix(id, morePrefix):
-		b.handleMore(i, strings.TrimPrefix(id, morePrefix))
+		if l, rest, ok := listed(morePrefix); ok {
+			b.handleMore(i, l, rest)
+		}
 	case strings.HasPrefix(id, unseenPrefix):
-		b.handleUnseen(i, strings.TrimPrefix(id, unseenPrefix))
+		if l, rest, ok := listed(unseenPrefix); ok {
+			b.handleUnseen(i, l, rest)
+		}
 	case strings.HasPrefix(id, wlRemoveID):
-		b.handleWatchlistRemove(i, strings.TrimPrefix(id, wlRemoveID), i.MessageComponentData().Values)
+		if l, rest, ok := listed(wlRemoveID); ok {
+			b.handleWatchlistRemove(i, l, rest, i.MessageComponentData().Values)
+		}
 	case strings.HasPrefix(id, votePrefix):
 		b.handleBallot(i, strings.TrimPrefix(id, votePrefix))
 	case strings.HasPrefix(id, voteEndPrefix):
 		b.handleVoteEnd(i, strings.TrimPrefix(id, voteEndPrefix))
 	case strings.HasPrefix(id, followPrefix):
-		b.handleFollow(i, strings.TrimPrefix(id, followPrefix))
+		if l, rest, ok := listed(followPrefix); ok {
+			b.handleFollow(i, l, rest)
+		}
 	case strings.HasPrefix(id, unfollowPrefix):
-		b.handleUnfollowButton(i, strings.TrimPrefix(id, unfollowPrefix))
+		if l, rest, ok := listed(unfollowPrefix); ok {
+			b.handleUnfollowButton(i, l, rest)
+		}
+	case strings.HasPrefix(id, groupJoinPrefix), strings.HasPrefix(id, groupDeclinePrefix),
+		strings.HasPrefix(id, groupDeletePrefix), id == groupCancelID:
+		b.handleGroupButton(i, id)
 	}
 }
 
@@ -62,36 +103,36 @@ func buttonRow(req request, res *pick.Result, saved bool) discordgo.ActionsRow {
 		},
 	}
 	if res != nil {
-		buttons = append(buttons, resultButtons(*res, saved)...)
+		buttons = append(buttons, resultButtons(*res, saved, req.List)...)
 	}
 	return discordgo.ActionsRow{Components: buttons}
 }
 
 // resultButtons are the buttons for a title: Seen it, Save, More like this,
-// and Trailer when one is known.
-func resultButtons(res pick.Result, saved bool) []discordgo.MessageComponent {
+// and Trailer when one is known. tok is the list they act on.
+func resultButtons(res pick.Result, saved bool, tok string) []discordgo.MessageComponent {
 	buttons := []discordgo.MessageComponent{
 		discordgo.Button{
 			Label:    "Seen it",
 			Style:    discordgo.SecondaryButton,
-			CustomID: seenPrefix + res.ID,
+			CustomID: withList(seenPrefix, tok, res.ID),
 			Emoji:    &discordgo.ComponentEmoji{Name: "👁️"},
 		},
 	}
 	if saved {
-		buttons = append(buttons, savedButton(res.ID))
+		buttons = append(buttons, savedButton(res.ID, tok))
 	} else {
 		buttons = append(buttons, discordgo.Button{
 			Label:    "Save",
 			Style:    discordgo.SecondaryButton,
-			CustomID: savePrefix + res.ID,
+			CustomID: withList(savePrefix, tok, res.ID),
 			Emoji:    &discordgo.ComponentEmoji{Name: "⭐"},
 		})
 	}
 	buttons = append(buttons, discordgo.Button{
 		Label:    "More like this",
 		Style:    discordgo.SecondaryButton,
-		CustomID: morePrefix + res.ID,
+		CustomID: withList(morePrefix, tok, res.ID),
 		Emoji:    &discordgo.ComponentEmoji{Name: "✨"},
 	})
 	// Link buttons open the URL directly and send no interaction.
@@ -106,11 +147,11 @@ func resultButtons(res pick.Result, saved bool) []discordgo.MessageComponent {
 	return buttons
 }
 
-func savedButton(id string) discordgo.Button {
+func savedButton(id, tok string) discordgo.Button {
 	return discordgo.Button{
 		Label:    "Saved",
 		Style:    discordgo.SuccessButton,
-		CustomID: savePrefix + id,
+		CustomID: withList(savePrefix, tok, id),
 		Emoji:    &discordgo.ComponentEmoji{Name: "⭐"},
 		Disabled: true,
 	}
@@ -118,9 +159,9 @@ func savedButton(id string) discordgo.Button {
 
 // markSaved returns a mapButtons func that flips the Save button for key to
 // a disabled Saved, keeping any suffix (vote results label them "Save 2️⃣").
-func markSaved(key string) func(discordgo.Button) discordgo.Button {
+func markSaved(tok, key string) func(discordgo.Button) discordgo.Button {
 	return func(btn discordgo.Button) discordgo.Button {
-		if btn.CustomID != savePrefix+key {
+		if btn.CustomID != withList(savePrefix, tok, key) {
 			return btn
 		}
 		btn.Label = strings.Replace(btn.Label, "Save", "Saved", 1)
@@ -184,15 +225,15 @@ func rerollRequest(msg *discordgo.Message) (request, bool) {
 
 // handleSeen marks a title seen, replaces the pick with a fresh one, and
 // privately offers the clicker an Undo.
-func (b *Bot) handleSeen(i *discordgo.InteractionCreate, key string) {
+func (b *Bot) handleSeen(i *discordgo.InteractionCreate, l list, key string) {
 	if !b.ack(i, discordgo.InteractionResponseDeferredMessageUpdate) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
 
-	scope, user := scopeOf(i), userOf(i)
-	wasSaved, err := b.store.MarkSeen(ctx, scope, key, user.ID)
+	user := userOf(i)
+	wasSaved, err := b.store.MarkSeen(ctx, l.Scope, key, user.ID)
 	if err != nil {
 		slog.Error("mark seen", "id", key, "err", err)
 		b.ephemeral(i, "Couldn't mark that as seen. Try again?", nil)
@@ -202,7 +243,7 @@ func (b *Bot) handleSeen(i *discordgo.InteractionCreate, key string) {
 	title := b.title(ctx, key)
 	if req, ok := rerollRequest(i.Message); ok {
 		note := fmt.Sprintf("👁️ %s marked **%s** as seen.", escape(displayName(i)), escape(title))
-		b.pickAndRender(ctx, i, req, note)
+		b.pickAndRender(ctx, i, req, l, note)
 	}
 
 	restore := "-"
@@ -213,7 +254,7 @@ func (b *Bot) handleSeen(i *discordgo.InteractionCreate, key string) {
 		discordgo.Button{
 			Label:    "Undo",
 			Style:    discordgo.SecondaryButton,
-			CustomID: unseenPrefix + restore + ":" + key,
+			CustomID: withList(unseenPrefix, l.Token, restore+":"+key),
 			Emoji:    &discordgo.ComponentEmoji{Name: "↩️"},
 		},
 	}}
@@ -225,7 +266,7 @@ func (b *Bot) handleSeen(i *discordgo.InteractionCreate, key string) {
 }
 
 // handleUnseen undoes a Seen it click from the ephemeral Undo button.
-func (b *Bot) handleUnseen(i *discordgo.InteractionCreate, rest string) {
+func (b *Bot) handleUnseen(i *discordgo.InteractionCreate, l list, rest string) {
 	restore, key, ok := strings.Cut(rest, ":")
 	if !ok {
 		return
@@ -233,7 +274,7 @@ func (b *Bot) handleUnseen(i *discordgo.InteractionCreate, rest string) {
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
 
-	scope := scopeOf(i)
+	scope := l.Scope
 	msg := ""
 	if err := b.store.UnmarkSeen(ctx, scope, key); err != nil {
 		slog.Error("unmark seen", "id", key, "err", err)
@@ -259,20 +300,20 @@ func (b *Bot) handleUnseen(i *discordgo.InteractionCreate, rest string) {
 }
 
 // handleSave adds a title to the watchlist and flips the button to Saved.
-func (b *Bot) handleSave(i *discordgo.InteractionCreate, key string) {
+func (b *Bot) handleSave(i *discordgo.InteractionCreate, l list, key string) {
 	if !b.ack(i, discordgo.InteractionResponseDeferredMessageUpdate) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
 
-	if err := b.store.AddToWatchlist(ctx, scopeOf(i), key, userOf(i).ID); err != nil {
+	if err := b.store.AddToWatchlist(ctx, l.Scope, key, userOf(i).ID); err != nil {
 		slog.Error("add to watchlist", "id", key, "err", err)
 		b.ephemeral(i, "Couldn't save that. Try again?", nil)
 		return
 	}
 
-	comps := mapButtons(i.Message.Components, markSaved(key))
+	comps := mapButtons(i.Message.Components, markSaved(l.Token, key))
 	if _, err := b.s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Components: &comps}); err != nil {
 		slog.Error("mark saved", "err", err)
 	}

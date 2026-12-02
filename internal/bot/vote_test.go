@@ -215,11 +215,11 @@ func TestFinalViewNoVotesAndWatchlist(t *testing.T) {
 }
 
 func TestMarkSavedKeepsSuffix(t *testing.T) {
-	b := markSaved("tmdb:movie:1")(discordgo.Button{Label: "Save 2️⃣", CustomID: "save:tmdb:movie:1"})
+	b := markSaved("", "tmdb:movie:1")(discordgo.Button{Label: "Save 2️⃣", CustomID: "save:tmdb:movie:1"})
 	if b.Label != "Saved 2️⃣" || !b.Disabled || b.Style != discordgo.SuccessButton {
 		t.Fatalf("got %+v", b)
 	}
-	untouched := markSaved("tmdb:movie:1")(discordgo.Button{Label: "Save 3️⃣", CustomID: "save:tmdb:movie:2"})
+	untouched := markSaved("", "tmdb:movie:1")(discordgo.Button{Label: "Save 3️⃣", CustomID: "save:tmdb:movie:2"})
 	if untouched.Disabled {
 		t.Fatal("other Save buttons must not change")
 	}

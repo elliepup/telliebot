@@ -40,10 +40,16 @@ var defaultColors = map[pick.Kind]int{
 // through the reroll button's custom ID, so values must not contain ':'.
 type request struct {
 	Mood, Kind, Rating, Length, Era, From string
+	// List is the token of the list it's for ("" for the default list).
+	List string
 }
 
 func (r request) customID() string {
-	return strings.Join([]string{rerollPrefix, r.Mood, r.Kind, r.Rating, r.Length, r.Era, r.From}, ":")
+	parts := []string{rerollPrefix, r.Mood, r.Kind, r.Rating, r.Length, r.Era, r.From}
+	if r.List != "" {
+		parts = append(parts, r.List)
+	}
+	return strings.Join(parts, ":")
 }
 
 // parseCustomID reads a reroll button ID. Older 3- and 6-part forms are
@@ -60,6 +66,8 @@ func parseCustomID(id string) (request, bool) {
 		return request{Mood: p[1], Kind: p[2], Rating: p[3], Length: p[4], Era: p[5]}, true
 	case 7:
 		return request{Mood: p[1], Kind: p[2], Rating: p[3], Length: p[4], Era: p[5], From: p[6]}, true
+	case 8:
+		return request{Mood: p[1], Kind: p[2], Rating: p[3], Length: p[4], Era: p[5], From: p[6], List: p[7]}, true
 	}
 	return request{}, false
 }
@@ -177,6 +185,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 			{Name: "🌐 Everything (default)", Value: "everything"},
 			{Name: "⭐ Our watchlist (ignores mood and filters)", Value: fromWatchlist},
 		}},
+		listOption(),
 	}
 	return []*discordgo.ApplicationCommand{
 		{
@@ -194,6 +203,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 			Description: "Show your saved watchlist",
 			Options: []*discordgo.ApplicationCommandOption{
 				{Type: str, Name: "type", Description: "Only show one type", Choices: allKinds},
+				listOption(),
 			},
 		},
 		{
@@ -201,6 +211,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 			Description: "Get pinged when new episodes of a show or anime air",
 			Options: []*discordgo.ApplicationCommandOption{
 				{Type: str, Name: "title", Description: "A show or anime: type to search, or pick from your watchlist", Required: true, Autocomplete: true},
+				listOption(),
 			},
 		},
 		{
@@ -208,6 +219,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 			Description: "Stop new-episode pings for a title",
 			Options: []*discordgo.ApplicationCommandOption{
 				{Type: str, Name: "title", Description: "One of the titles you follow", Required: true, Autocomplete: true},
+				listOption(),
 			},
 		},
 		{
@@ -215,11 +227,13 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 			Description: "Look up a show, movie, or anime by name",
 			Options: []*discordgo.ApplicationCommandOption{
 				{Type: str, Name: "title", Description: "What to look for", Required: true, Autocomplete: true},
+				listOption(),
 			},
 		},
 		{
 			Name:        "schedule",
 			Description: "New episodes coming up this week for what's followed here",
+			Options:     []*discordgo.ApplicationCommandOption{listOption()},
 		},
 		{
 			Name:                     "notifications",
@@ -235,6 +249,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 				{Type: str, Name: "timezone", Description: "Your time zone, like America/New_York", Autocomplete: true},
 			},
 		},
+		groupCommandDef(),
 	}
 }
 
@@ -246,9 +261,22 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 	switch i.Type {
 	case discordgo.InteractionApplicationCommand:
 		data := i.ApplicationCommandData()
+		var l list
+		if usesList[data.Name] {
+			ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+			var deny string
+			l, deny = b.resolveList(ctx, i, stringOption(data.Options, "list"))
+			cancel()
+			if deny != "" {
+				b.denyEphemeral(i, deny)
+				return
+			}
+		}
 		switch data.Name {
 		case "pick":
-			b.respond(i, discordgo.InteractionResponseDeferredChannelMessageWithSource, parseRequest(data.Options))
+			req := parseRequest(data.Options)
+			req.List = l.Token
+			b.respond(i, discordgo.InteractionResponseDeferredChannelMessageWithSource, req, l, l.Note)
 		case "vote":
 			count, timer := defaultVoteOptions, ""
 			for _, o := range data.Options {
@@ -259,7 +287,9 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 					timer = o.StringValue()
 				}
 			}
-			b.handleVoteCommand(i, parseRequest(data.Options), count, timer)
+			req := parseRequest(data.Options)
+			req.List = l.Token
+			b.handleVoteCommand(i, req, l, count, timer)
 		case "watchlist":
 			kind := ""
 			for _, o := range data.Options {
@@ -267,17 +297,19 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 					kind = o.StringValue()
 				}
 			}
-			b.handleWatchlist(i, kind)
+			b.handleWatchlist(i, l, kind)
 		case "follow":
-			b.handleFollow(i, stringOption(data.Options, "title"))
+			b.handleFollow(i, l, stringOption(data.Options, "title"))
 		case "unfollow":
-			b.handleUnfollowCommand(i, stringOption(data.Options, "title"))
+			b.handleUnfollowCommand(i, l, stringOption(data.Options, "title"))
 		case "search":
-			b.handleSearch(i, stringOption(data.Options, "title"))
+			b.handleSearch(i, l, stringOption(data.Options, "title"))
 		case "schedule":
-			b.handleSchedule(i)
+			b.handleSchedule(i, l)
 		case "notifications":
 			b.handleNotifications(i, data.Options)
+		case "group":
+			b.handleGroup(i)
 		}
 
 	case discordgo.InteractionApplicationCommandAutocomplete:
@@ -286,6 +318,13 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 	case discordgo.InteractionMessageComponent:
 		b.onComponent(i)
 	}
+}
+
+// usesList are the commands with a list option, which is resolved before
+// they run.
+var usesList = map[string]bool{
+	"pick": true, "vote": true, "watchlist": true, "follow": true,
+	"unfollow": true, "search": true, "schedule": true,
 }
 
 // stringOption returns a string option's value, or "" if it wasn't given.
@@ -334,19 +373,21 @@ func (b *Bot) ack(i *discordgo.InteractionCreate, t discordgo.InteractionRespons
 
 // respond acknowledges the interaction, then fetches a pick and edits the
 // response with it.
-func (b *Bot) respond(i *discordgo.InteractionCreate, ack discordgo.InteractionResponseType, req request) {
+func (b *Bot) respond(i *discordgo.InteractionCreate, ack discordgo.InteractionResponseType, req request, l list, note string) {
 	if !b.ack(i, ack) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	b.pickAndRender(ctx, i, req, "")
+	b.pickAndRender(ctx, i, req, l, note)
 }
 
-// pickAndRender picks a title for req and edits the (already acknowledged)
-// interaction response with it. note, if set, is shown above the pick.
-func (b *Bot) pickAndRender(ctx context.Context, i *discordgo.InteractionCreate, req request, note string) {
-	scope := scopeOf(i)
+// pickAndRender picks a title for req from list l and edits the (already
+// acknowledged) interaction response with it. note, if set, is shown above
+// the pick.
+func (b *Bot) pickAndRender(ctx context.Context, i *discordgo.InteractionCreate, req request, l list, note string) {
+	scope := l.Scope
+	req.List = l.Token
 	m, ok := mood.Get(req.Mood)
 	if !ok {
 		m = mood.Surprise
@@ -373,7 +414,7 @@ func (b *Bot) pickAndRender(ctx context.Context, i *discordgo.InteractionCreate,
 			}
 		}
 		edit.Content = &note
-		edit.Embeds = &[]*discordgo.MessageEmbed{toEmbed(res, m, req)}
+		edit.Embeds = &[]*discordgo.MessageEmbed{labelEmbed(toEmbed(res, m, req), l)}
 		components = pickComponents(req, &res, saved)
 	}
 	edit.Components = &components

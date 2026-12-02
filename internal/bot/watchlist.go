@@ -20,25 +20,25 @@ const (
 	maxDescription = 3800
 )
 
-func (b *Bot) handleWatchlist(i *discordgo.InteractionCreate, kind string) {
+func (b *Bot) handleWatchlist(i *discordgo.InteractionCreate, l list, kind string) {
 	if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
-	b.renderWatchlist(ctx, i, kind, "")
+	b.renderWatchlist(ctx, i, l, kind, l.Note)
 }
 
 // handleWatchlistRemove removes the titles chosen in the dropdown, then
 // redraws the list in place.
-func (b *Bot) handleWatchlistRemove(i *discordgo.InteractionCreate, kind string, keys []string) {
+func (b *Bot) handleWatchlistRemove(i *discordgo.InteractionCreate, l list, kind string, keys []string) {
 	if !b.ack(i, discordgo.InteractionResponseDeferredMessageUpdate) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
 	defer cancel()
 
-	scope := scopeOf(i)
+	scope := l.Scope
 	var removed []string
 	for _, k := range keys {
 		if err := b.store.RemoveFromWatchlist(ctx, scope, k); err != nil {
@@ -51,11 +51,11 @@ func (b *Bot) handleWatchlistRemove(i *discordgo.InteractionCreate, kind string,
 	if len(removed) > 0 {
 		note = fmt.Sprintf("🗑️ %s removed %s.", escape(displayName(i)), strings.Join(removed, ", "))
 	}
-	b.renderWatchlist(ctx, i, kind, note)
+	b.renderWatchlist(ctx, i, l, kind, note)
 }
 
-func (b *Bot) renderWatchlist(ctx context.Context, i *discordgo.InteractionCreate, kind, note string) {
-	entries, total, err := b.store.Watchlist(ctx, scopeOf(i), pick.Kind(kind), watchlistPage)
+func (b *Bot) renderWatchlist(ctx context.Context, i *discordgo.InteractionCreate, l list, kind, note string) {
+	entries, total, err := b.store.Watchlist(ctx, l.Scope, pick.Kind(kind), watchlistPage)
 	if err != nil {
 		slog.Error("load watchlist", "err", err)
 		msg := "Couldn't load the watchlist. Try again in a sec."
@@ -63,7 +63,7 @@ func (b *Bot) renderWatchlist(ctx context.Context, i *discordgo.InteractionCreat
 		return
 	}
 
-	embed, components := watchlistView(entries, total, kind)
+	embed, components := watchlistView(entries, total, kind, l)
 	edit := &discordgo.WebhookEdit{
 		Content:    &note,
 		Embeds:     &[]*discordgo.MessageEmbed{embed},
@@ -75,8 +75,11 @@ func (b *Bot) renderWatchlist(ctx context.Context, i *discordgo.InteractionCreat
 }
 
 // watchlistView builds the /watchlist embed and its Remove dropdown.
-func watchlistView(entries []storage.Entry, total int, kind string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+func watchlistView(entries []storage.Entry, total int, kind string, l list) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
 	title := "⭐ Watchlist"
+	if l.isGroup() {
+		title = "⭐ " + l.Name + "'s watchlist"
+	}
 	if kind != "" {
 		title += " · " + pick.Kind(kind).Label()
 	}
@@ -123,7 +126,7 @@ func watchlistView(entries []storage.Entry, total int, kind string) (*discordgo.
 	one := 1
 	menu := discordgo.SelectMenu{
 		MenuType:    discordgo.StringSelectMenu,
-		CustomID:    wlRemoveID + kind,
+		CustomID:    withList(wlRemoveID, l.Token, kind),
 		Placeholder: "🗑️ Remove from watchlist…",
 		MinValues:   &one,
 		MaxValues:   len(options),
