@@ -2,6 +2,8 @@ package bot
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -363,5 +365,81 @@ func TestNewCommandsFitDiscordLimits(t *testing.T) {
 				t.Errorf("/%s %s description is %d chars (max 100)", c.Name, o.Name, n)
 			}
 		}
+	}
+}
+
+func TestFailingRefreshBacksOff(t *testing.T) {
+	tb := newTestBot(t)
+	tb.follow(t, guild, frieren.ID, "u1")
+	tb.anime.err = errors.New("boom")
+	tb.refreshStale(ctx)
+	tb.refreshStale(ctx)
+	if tb.anime.calls != 1 {
+		t.Errorf("a failed title should wait for the next round, made %d calls", tb.anime.calls)
+	}
+	tb.at(refreshEvery + time.Minute)
+	tb.refreshStale(ctx)
+	if tb.anime.calls != 2 {
+		t.Errorf("should retry next round, made %d calls", tb.anime.calls)
+	}
+}
+
+func TestDeletedTitleIsTreatedAsEnded(t *testing.T) {
+	tb := newTestBot(t)
+	tb.follow(t, guild, frieren.ID, "u1")
+	tb.store.SetChannel(ctx, guild, "c1")
+	tb.anime.err = fmt.Errorf("anilist: %w (404)", pick.ErrNoResults)
+	tb.refreshStale(ctx)
+	if f, _ := tb.store.Followed(ctx, guild, ""); len(f) != 0 {
+		t.Errorf("a deleted title should be unfollowed: %v", f)
+	}
+}
+
+func TestManyFollowersAreBatched(t *testing.T) {
+	tb := newTestBot(t)
+	users := make([]string, 120)
+	for k := range users {
+		users[k] = fmt.Sprintf("%020d", k)
+	}
+	tb.follow(t, guild, frieren.ID, users...)
+	tb.store.SetChannel(ctx, guild, "c1")
+	tb.anime.airing[frieren.ID] = pick.Airing{Upcoming: []pick.Episode{{Number: 7, AirsAt: start}}}
+	tb.refreshStale(ctx)
+	tb.announceDue(ctx)
+
+	got := tb.discord.take()
+	if len(got) != 3 {
+		t.Fatalf("want 3 messages for 120 followers, got %d", len(got))
+	}
+	pinged := 0
+	for k, m := range got {
+		if n := len(m.msg.AllowedMentions.Users); n > 100 {
+			t.Errorf("message %d mentions %d users", k, n)
+		}
+		if n := len(m.msg.Content); n > 2000 {
+			t.Errorf("message %d is %d chars", k, n)
+		}
+		if (len(m.msg.Embeds) > 0) != (k == 0) {
+			t.Errorf("only the first message carries the embed")
+		}
+		pinged += len(m.msg.AllowedMentions.Users)
+	}
+	if pinged != 120 {
+		t.Errorf("pinged %d of 120", pinged)
+	}
+}
+
+func TestNoAnnouncementForEpisodesBeforeFollowing(t *testing.T) {
+	tb := newTestBot(t)
+	tb.store.SetChannel(ctx, guild, "c1")
+	// The episode aired an hour before the follow (store clock is real time).
+	aired := time.Now().Add(-time.Hour)
+	*tb.clock = aired.Add(time.Hour + time.Minute)
+	tb.follow(t, guild, frieren.ID, "u1")
+	tb.anime.airing[frieren.ID] = pick.Airing{Upcoming: []pick.Episode{{Number: 7, AirsAt: aired}}}
+	tb.store.SaveAiring(ctx, frieren.ID, tb.anime.airing[frieren.ID], aired.Add(-time.Minute))
+	tb.announceDue(ctx)
+	if got := tb.discord.take(); len(got) != 0 {
+		t.Errorf("shouldn't ping about an episode from before the follow, sent %d", len(got))
 	}
 }

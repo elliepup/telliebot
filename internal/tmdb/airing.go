@@ -67,8 +67,12 @@ func (d showDetails) nextEpisode() (pick.Episode, bool) {
 	if err != nil {
 		return pick.Episode{}, false
 	}
+	season := ne.SeasonNumber
+	if season == 0 {
+		season = pick.SpecialsSeason
+	}
 	return pick.Episode{
-		Season:   ne.SeasonNumber,
+		Season:   season,
 		Number:   ne.EpisodeNumber,
 		Name:     ne.Name,
 		AirsAt:   day, // midnight UTC

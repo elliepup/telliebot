@@ -9,7 +9,8 @@ import (
 // Episode is one upcoming episode of a followed title.
 type Episode struct {
 	// Season is 0 when the source doesn't number seasons (AniList counts
-	// episodes per entry, and each season is its own entry).
+	// episodes per entry, and each season is its own entry), and
+	// SpecialsSeason for specials.
 	Season int
 	Number int
 	Name   string // empty when unknown
@@ -19,8 +20,15 @@ type Episode struct {
 	DateOnly bool
 }
 
-// Label is a short episode label: "S2E5" or "Episode 7".
+// SpecialsSeason is the Season of a special, which TMDB files under
+// season 0.
+const SpecialsSeason = -1
+
+// Label is a short episode label: "S2E5", "Episode 7", or "Special 3".
 func (e Episode) Label() string {
+	if e.Season == SpecialsSeason {
+		return fmt.Sprintf("Special %d", e.Number)
+	}
 	if e.Season > 0 {
 		return fmt.Sprintf("S%dE%d", e.Season, e.Number)
 	}

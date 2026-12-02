@@ -2,6 +2,7 @@ package tmdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -115,5 +116,24 @@ func TestShowPickUsesDetailsForTrailerAndOngoing(t *testing.T) {
 	}
 	if q := reqs[1].URL.Query(); reqs[1].URL.Path != "/tv/42" || q.Get("append_to_response") != "videos" || q.Get("include_video_language") != "en,null" {
 		t.Errorf("details request: got %s", reqs[1].URL)
+	}
+}
+
+func TestAiringSpecialAndNotFound(t *testing.T) {
+	c := detailsServer(t, `{"status":"Returning Series","next_episode_to_air":{"air_date":"2027-01-16","episode_number":3,"season_number":0}}`, nil)
+	a, err := c.Shows().(pick.AiringSource).Airing(context.Background(), "tmdb:tv:1")
+	if err != nil || len(a.Upcoming) != 1 || a.Upcoming[0].Label() != "Special 3" {
+		t.Errorf("special: got %+v, %v", a, err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"success":false,"status_code":34}`)
+	}))
+	t.Cleanup(srv.Close)
+	gone := New("k")
+	gone.base = srv.URL
+	if _, err := gone.Shows().(pick.AiringSource).Airing(context.Background(), "tmdb:tv:1"); !errors.Is(err, pick.ErrNoResults) {
+		t.Errorf("404: got %v, want ErrNoResults", err)
 	}
 }

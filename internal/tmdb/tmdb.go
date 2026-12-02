@@ -402,6 +402,10 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return pick.RateLimited("TMDB", resp.Header)
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		// A deleted or merged title.
+		return fmt.Errorf("tmdb: %w (404)", pick.ErrNoResults)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("tmdb: unexpected status %d", resp.StatusCode)
 	}

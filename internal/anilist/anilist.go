@@ -399,6 +399,10 @@ func (c *Client) post(ctx context.Context, q string, vars map[string]any, out an
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
 		return fmt.Errorf("anilist decode (status %d): %w", resp.StatusCode, err)
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		// AniList answers a lookup of a deleted title with a 404 "Not Found."
+		return fmt.Errorf("anilist: %w (404)", pick.ErrNoResults)
+	}
 	if len(envelope.Errors) > 0 {
 		return fmt.Errorf("anilist: %s", envelope.Errors[0].Message)
 	}

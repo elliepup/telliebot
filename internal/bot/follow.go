@@ -124,8 +124,15 @@ func (b *Bot) follow(ctx context.Context, i *discordgo.InteractionCreate, key st
 		} else if set {
 			slog.Info("notification channel defaulted", "scope", scope, "channel", i.ChannelID)
 		}
-		st, _ := b.store.Settings(ctx, scope)
-		where = fmt.Sprintf("You'll be pinged in <#%s>", st.ChannelID)
+		st, err := b.store.Settings(ctx, scope)
+		if err != nil {
+			slog.Warn("load settings", "err", err)
+		}
+		if st.ChannelID != "" {
+			where = fmt.Sprintf("You'll be pinged in <#%s>", st.ChannelID)
+		} else {
+			where = "You'll be pinged (once a channel is set with `/notifications`)"
+		}
 	}
 
 	var lines []string
@@ -306,6 +313,22 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 	defer cancel()
 
 	scope := scopeOf(i)
+	// Check the time zone before saving anything, so a typo doesn't leave
+	// the channel half-changed.
+	for _, o := range opts {
+		if o.Name != "timezone" {
+			continue
+		}
+		tz := strings.TrimSpace(o.StringValue())
+		if strings.EqualFold(tz, "UTC") {
+			continue
+		}
+		if _, err := time.LoadLocation(tz); err != nil || tz == "" || tz == "Local" {
+			b.reply(i, fmt.Sprintf("I don't know the time zone %q, so nothing was changed. Pick one from the list, like `America/New_York`.", tz), nil)
+			return
+		}
+	}
+
 	var notes []string
 	for _, o := range opts {
 		switch o.Name {
@@ -324,9 +347,6 @@ func (b *Bot) handleNotifications(i *discordgo.InteractionCreate, opts []*discor
 			tz := strings.TrimSpace(o.StringValue())
 			if strings.EqualFold(tz, "UTC") {
 				tz = ""
-			} else if _, err := time.LoadLocation(tz); err != nil || tz == "" || tz == "Local" {
-				b.reply(i, fmt.Sprintf("I don't know the time zone %q. Pick one from the list, like `America/New_York`.", tz), nil)
-				return
 			}
 			if err := b.store.SetTimezone(ctx, scope, tz); err != nil {
 				slog.Error("set timezone", "err", err)

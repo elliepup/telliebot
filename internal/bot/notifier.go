@@ -84,6 +84,11 @@ func (b *Bot) refreshStale(ctx context.Context) {
 		}
 		if err != nil {
 			slog.Warn("refresh schedule", "id", key, "err", err)
+			// Back off until the next refresh round, so titles that keep
+			// failing don't hold up the rest of the queue.
+			if err := b.store.TouchTracked(ctx, key, b.now()); err != nil {
+				slog.Warn("record failed refresh", "id", key, "err", err)
+			}
 		}
 	}
 }
@@ -181,6 +186,9 @@ func (b *Bot) announceDue(ctx context.Context) {
 			slog.Info("skipping late announcement", "scope", d.Scope, "id", d.Item.ID, "episode", d.Episode.Label())
 			continue
 		}
+		if at.Before(d.Since) {
+			continue // it aired before anyone here followed it
+		}
 		b.announce(ctx, d)
 	}
 }
@@ -222,18 +230,40 @@ func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
 	if err != nil || len(followers) == 0 {
 		return
 	}
-	msg := &discordgo.MessageSend{
-		Embeds:          []*discordgo.MessageEmbed{episodeEmbed(d.Item, d.Episode)},
-		AllowedMentions: &discordgo.MessageAllowedMentions{Users: followers},
+	embed := []*discordgo.MessageEmbed{episodeEmbed(d.Item, d.Episode)}
+	if !strings.HasPrefix(d.Scope, "guild:") {
+		b.post(ctx, d.Scope, &discordgo.MessageSend{Embeds: embed, AllowedMentions: &discordgo.MessageAllowedMentions{}})
+		return
 	}
-	if strings.HasPrefix(d.Scope, "guild:") {
-		mentions := make([]string, len(followers))
-		for k, u := range followers {
-			mentions[k] = "<@" + u + ">"
+	// Discord allows 100 mentioned users and 2000 characters per message,
+	// so big follower lists are pinged across several messages.
+	for k, batch := range batches(followers, mentionBatch) {
+		mentions := make([]string, len(batch))
+		for n, u := range batch {
+			mentions[n] = "<@" + u + ">"
 		}
-		msg.Content = strings.Join(mentions, " ")
+		msg := &discordgo.MessageSend{
+			Content:         strings.Join(mentions, " "),
+			AllowedMentions: &discordgo.MessageAllowedMentions{Users: batch},
+		}
+		if k == 0 {
+			msg.Embeds = embed
+		}
+		b.post(ctx, d.Scope, msg)
 	}
-	b.post(ctx, d.Scope, msg)
+}
+
+// mentionBatch keeps a message of mentions well under Discord's limits
+// (user IDs are up to 20 digits, so each mention is at most 24 characters).
+const mentionBatch = 50
+
+func batches(ids []string, size int) [][]string {
+	var out [][]string
+	for len(ids) > size {
+		out = append(out, ids[:size])
+		ids = ids[size:]
+	}
+	return append(out, ids)
 }
 
 // post sends a message to a scope: the server's notification channel, or a

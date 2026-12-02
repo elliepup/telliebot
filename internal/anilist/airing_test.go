@@ -3,11 +3,14 @@ package anilist
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/elliepup/telliebot/internal/pick"
 )
 
 func airingServer(t *testing.T, body string) (*Client, *map[string]any) {
@@ -93,5 +96,18 @@ func TestOngoingSkipsMovies(t *testing.T) {
 	m.Format = "TV"
 	if !toResult(m).Ongoing {
 		t.Error("an unreleased series should be followable")
+	}
+}
+
+func TestAiringNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"errors":[{"message":"Not Found.","status":404}],"data":{"Media":null}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := New()
+	c.endpoint = srv.URL
+	if _, err := c.Airing(context.Background(), "anilist:1"); !errors.Is(err, pick.ErrNoResults) {
+		t.Errorf("got %v, want ErrNoResults", err)
 	}
 }

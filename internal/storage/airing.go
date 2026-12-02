@@ -164,6 +164,17 @@ func (s *Store) Tracking(ctx context.Context, key string) (checkedAt time.Time, 
 	return time.Unix(at, 0), ended, nil
 }
 
+// TouchTracked records a failed check of a title's schedule at now, so it
+// waits its turn like the others instead of being retried every tick. What
+// was known about it before is kept.
+func (s *Store) TouchTracked(ctx context.Context, key string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO tracked (key, ended, checked_at) VALUES (?, 0, ?)
+		ON CONFLICT (key) DO UPDATE SET checked_at = excluded.checked_at`,
+		key, now.Unix())
+	return err
+}
+
 // LastEpisode returns when a title's latest known episode airs, or the zero
 // time if none is known.
 func (s *Store) LastEpisode(ctx context.Context, key string) (time.Time, error) {
@@ -221,13 +232,16 @@ type Scheduled struct {
 	Scope   string
 	Item    pick.Result
 	Episode pick.Episode
+	// Since is when the scope first followed the title. Only set by
+	// Unannounced, so episodes from before then aren't announced.
+	Since time.Time
 }
 
 // Schedule returns the episodes of titles followed in a scope that air in
 // [from, to), soonest first.
 func (s *Store) Schedule(ctx context.Context, scope string, from, to time.Time) ([]Scheduled, error) {
 	return s.scheduled(ctx, `
-		SELECT ?, i.data, e.season, e.number, e.name, e.airs_at, e.date_only
+		SELECT ?, i.data, e.season, e.number, e.name, e.airs_at, e.date_only, 0
 		FROM episodes e JOIN items i ON i.key = e.key
 		WHERE e.key IN (SELECT key FROM follows WHERE scope = ?)
 			AND e.airs_at >= ? AND e.airs_at < ?
@@ -239,9 +253,9 @@ func (s *Store) Schedule(ctx context.Context, scope string, from, to time.Time) 
 // that air in [from, to) and haven't been announced there yet.
 func (s *Store) Unannounced(ctx context.Context, from, to time.Time) ([]Scheduled, error) {
 	return s.scheduled(ctx, `
-		SELECT f.scope, i.data, e.season, e.number, e.name, e.airs_at, e.date_only
+		SELECT f.scope, i.data, e.season, e.number, e.name, e.airs_at, e.date_only, f.since
 		FROM episodes e
-		JOIN (SELECT DISTINCT scope, key FROM follows) f ON f.key = e.key
+		JOIN (SELECT scope, key, MIN(created_at) AS since FROM follows GROUP BY scope, key) f ON f.key = e.key
 		JOIN items i ON i.key = e.key
 		WHERE e.airs_at >= ? AND e.airs_at < ?
 			AND NOT EXISTS (SELECT 1 FROM notified n WHERE n.scope = f.scope
@@ -263,14 +277,18 @@ func (s *Store) scheduled(ctx context.Context, q string, args ...any) ([]Schedul
 			data     string
 			airsAt   int64
 			dateOnly bool
+			since    int64
 		)
-		if err := rows.Scan(&sc.Scope, &data, &sc.Episode.Season, &sc.Episode.Number, &sc.Episode.Name, &airsAt, &dateOnly); err != nil {
+		if err := rows.Scan(&sc.Scope, &data, &sc.Episode.Season, &sc.Episode.Number, &sc.Episode.Name, &airsAt, &dateOnly, &since); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(data), &sc.Item); err != nil {
 			return nil, err
 		}
 		sc.Episode.AirsAt = time.Unix(airsAt, 0).UTC()
+		if since > 0 {
+			sc.Since = time.Unix(since, 0).UTC()
+		}
 		sc.Episode.DateOnly = dateOnly
 		out = append(out, sc)
 	}
