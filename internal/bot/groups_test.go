@@ -22,11 +22,20 @@ func cmd(sub string, kv ...string) groupArgs {
 	a := groupArgs{sub: sub, opts: map[string]*discordgo.ApplicationCommandInteractionDataOption{}, users: map[string]*discordgo.User{}}
 	for k := 0; k+1 < len(kv); k += 2 {
 		typ := discordgo.ApplicationCommandOptionString
-		if kv[k] == "user" {
+		var value any = kv[k+1]
+		switch kv[k] {
+		case "user":
 			typ = discordgo.ApplicationCommandOptionUser
 			a.users[kv[k+1]] = &discordgo.User{ID: kv[k+1]}
+		case "channel":
+			typ = discordgo.ApplicationCommandOptionChannel
+		case "no_channel":
+			typ, value = discordgo.ApplicationCommandOptionBoolean, kv[k+1] == "true"
+		case "guild": // where the command was used, not an option
+			a.guildID = kv[k+1]
+			continue
 		}
-		a.opts[kv[k]] = &discordgo.ApplicationCommandInteractionDataOption{Name: kv[k], Type: typ, Value: kv[k+1]}
+		a.opts[kv[k]] = &discordgo.ApplicationCommandInteractionDataOption{Name: kv[k], Type: typ, Value: value}
 	}
 	return a
 }

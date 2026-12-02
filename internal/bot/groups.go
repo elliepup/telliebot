@@ -138,6 +138,8 @@ type groupArgs struct {
 	sub   string
 	opts  map[string]*discordgo.ApplicationCommandInteractionDataOption
 	users map[string]*discordgo.User // resolved user options
+	// guildID is the server the command was used in, "" in DMs.
+	guildID string
 }
 
 func (a groupArgs) str(name string) string {
@@ -163,7 +165,7 @@ func parseGroupArgs(i *discordgo.InteractionCreate) (groupArgs, bool) {
 		return groupArgs{}, false
 	}
 	sub := data.Options[0]
-	a := groupArgs{sub: sub.Name, opts: map[string]*discordgo.ApplicationCommandInteractionDataOption{}}
+	a := groupArgs{sub: sub.Name, opts: map[string]*discordgo.ApplicationCommandInteractionDataOption{}, guildID: i.GuildID}
 	for _, o := range sub.Options {
 		a.opts[o.Name] = o
 	}
@@ -515,21 +517,52 @@ func (b *Bot) groupRole(ctx context.Context, a actor, m storage.Membership, args
 
 func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args groupArgs) groupReply {
 	tz, hasTZ := args.opts["timezone"]
-	if (args.str("invites") != "" || hasTZ) && !canManage(m.Role) {
+	ch, hasCh := args.opts["channel"]
+	noCh := false
+	if o, ok := args.opts["no_channel"]; ok {
+		noCh = o.BoolValue()
+	}
+	if (args.str("invites") != "" || hasTZ || hasCh || noCh) && !canManage(m.Role) {
 		return fail("Only admins can change **%s**'s settings.", escape(m.Name))
 	}
 	scope := storage.GroupScope(m.ID)
+
+	// Check everything before saving anything, so a mistake changes nothing.
+	zone := ""
 	if hasTZ {
-		// Check it before saving anything, so a typo changes nothing.
-		zone := strings.TrimSpace(tz.StringValue())
+		zone = strings.TrimSpace(tz.StringValue())
 		if strings.EqualFold(zone, "UTC") {
 			zone = ""
 		} else if _, err := time.LoadLocation(zone); err != nil || zone == "" || zone == "Local" {
 			return show(withHint(errorEmbed(fmt.Sprintf("I don't know the time zone %q, so nothing was changed.", zone)),
 				"Pick one from the list, like America/New_York"))
 		}
+	}
+	channelID := ""
+	if hasCh {
+		if noCh {
+			return fail("Pick a channel or `no_channel`, not both.")
+		}
+		if args.guildID == "" {
+			return fail("Set the channel from the server it's in.")
+		}
+		channelID = ch.ChannelValue(nil).ID
+		if perms, ok := b.botPermsIn(channelID); ok {
+			if missing := missingPerms(perms); missing != nil {
+				return show(withHint(errorEmbed(cantPostMessage(channelID, missing)+" Nothing was changed."), "Check the channel's permissions for my role"))
+			}
+		}
+	}
+
+	if hasTZ {
 		if err := b.store.SetTimezone(ctx, scope, zone); err != nil {
 			slog.Error("set timezone", "err", err)
+			return fail(groupErrorMessage)
+		}
+	}
+	if hasCh || noCh {
+		if err := b.store.SetGroupChannel(ctx, scope, args.guildID, channelID); err != nil {
+			slog.Error("set group channel", "err", err)
 			return fail(groupErrorMessage)
 		}
 	}
@@ -544,19 +577,38 @@ func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args grou
 	if err != nil {
 		slog.Warn("load settings", "err", err)
 	}
+	return show(groupSettingsEmbed(m, st))
+}
+
+// groupSettingsEmbed shows a group's settings.
+func groupSettingsEmbed(m storage.Membership, st storage.Settings) *discordgo.MessageEmbed {
 	zone := st.Timezone
 	if zone == "" {
 		zone = "UTC"
 	}
-	e := infoEmbed("⚙️ "+m.Name+" settings", "")
+	channel := "None: alerts come by DM"
+	pings := "By DM to each follower"
+	if st.ChannelID != "" {
+		channel = "<#" + st.ChannelID + ">"
+		pings = "By DM, or in the channel for members who choose it with /notify-me"
+	}
+	problem := channelProblem(st)
+	if problem != "" {
+		channel += " (not working)"
+	}
+	e := infoEmbed("⚙️ "+m.Name+" settings", problem)
+	if problem != "" {
+		e.Color = colorWarn
+	}
 	e.Fields = []*discordgo.MessageEmbedField{
 		field("Owner", "<@"+m.OwnerID+">", true),
 		field("Members", fmt.Sprintf("%d of %d", m.Members, storage.MaxMembers), true),
 		field("Invites", capitalize(policyLabel(m.Invites)), true),
 		field("Time zone", zone, true),
-		field("Pings", "By DM to each follower", true),
+		field("Channel", channel, true),
+		field("Pings", pings, true),
 	}
-	return show(addFooter(e, "Shows that only have an air date are announced at noon in this time zone"))
+	return addFooter(e, "Shows that only have an air date are announced at noon in this time zone")
 }
 
 func capitalize(s string) string {
@@ -803,6 +855,9 @@ func groupCommandDef() *discordgo.ApplicationCommand {
 					{Name: "Any member", Value: storage.InvitesAnyone},
 				}},
 				{Type: str, Name: "timezone", Description: "The group's time zone, for shows that only have an air date", Autocomplete: true},
+				{Type: discordgo.ApplicationCommandOptionChannel, Name: "channel", Description: "A channel here where members can choose to get alerts (with /notify-me)",
+					ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText, discordgo.ChannelTypeGuildNews}},
+				{Type: discordgo.ApplicationCommandOptionBoolean, Name: "no_channel", Description: "Stop posting the group's alerts in a channel"},
 			}},
 			{Type: sub, Name: "rename", Description: "Rename a group (owner only)", Options: []*discordgo.ApplicationCommandOption{nameOpt, groupOpt()}},
 			{Type: sub, Name: "transfer", Description: "Hand a group to another member (owner only)", Options: []*discordgo.ApplicationCommandOption{

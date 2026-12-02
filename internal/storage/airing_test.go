@@ -295,3 +295,24 @@ func TestChannelFailure(t *testing.T) {
 		t.Error("no settings, no warning")
 	}
 }
+
+func TestGroupChannel(t *testing.T) {
+	s := newStore(t)
+	s.SetTimezone(ctx, "group:5", "Europe/Berlin")
+	if err := s.SetGroupChannel(ctx, "group:5", "g1", "c1"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.Settings(ctx, "group:5")
+	if st.Channel() != "c1" || st.ChannelGuild != "g1" || st.Timezone != "Europe/Berlin" {
+		t.Errorf("set: %+v", st)
+	}
+	s.MarkChannelFailed(ctx, "group:5", "c1", ChannelDeleted, at(1))
+	s.SetGroupChannel(ctx, "group:5", "g2", "c2")
+	if st, _ := s.Settings(ctx, "group:5"); st.Channel() != "c2" || st.ChannelGuild != "g2" || st.ChannelError != "" {
+		t.Errorf("replaced: %+v", st)
+	}
+	s.SetGroupChannel(ctx, "group:5", "g2", "")
+	if st, _ := s.Settings(ctx, "group:5"); st.ChannelID != "" || st.ChannelGuild != "" || st.Timezone != "Europe/Berlin" {
+		t.Errorf("cleared: %+v", st)
+	}
+}

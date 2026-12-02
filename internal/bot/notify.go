@@ -25,12 +25,17 @@ func isGroupScope(scope string) bool { return strings.HasPrefix(scope, "group:")
 // delivery works out how one follower hears about a new episode on a list:
 // by DM, by a mention in the channel, or both.
 //
-//   - Groups have no channel yet, so it's always a DM.
-//   - Servers default to the channel. If DMs to the person have failed, they
-//     get the channel until they choose again. With no channel set, they
-//     get a DM rather than nothing.
+//   - Servers default to the channel, and groups to DMs. Anyone can choose
+//     DM, Channel or Both.
+//   - If DMs to the person have failed, they get the channel until they
+//     choose again.
+//   - With no channel set, it's a DM rather than nothing.
+//   - Someone's own list (from DMs) is always a DM.
+//
+// For a group, callers also check the person is in the channel's server.
 func delivery(scope string, p storage.NotifyPref, hasChannel bool) (dm, mention bool) {
-	if !storage.IsGuildScope(scope) {
+	guild := storage.IsGuildScope(scope)
+	if !guild && !isGroupScope(scope) {
 		return true, false
 	}
 	switch p.Mode {
@@ -38,8 +43,10 @@ func delivery(scope string, p storage.NotifyPref, hasChannel bool) (dm, mention 
 		dm = true
 	case storage.NotifyBoth:
 		dm, mention = true, true
-	default:
+	case storage.NotifyChannel:
 		mention = true
+	default:
+		dm, mention = !guild, guild
 	}
 	if p.DMFailed && hasChannel {
 		dm, mention = false, true
@@ -55,6 +62,23 @@ func delivery(scope string, p storage.NotifyPref, hasChannel bool) (dm, mention 
 func cannotDM(err error) bool {
 	var rest *discordgo.RESTError
 	return errors.As(err, &rest) && rest.Message != nil && rest.Message.Code == discordgo.ErrCodeCannotSendMessagesToThisUser
+}
+
+// inServer reports whether a user is in a server. When it can't be told
+// (an outage), it says no, so callers fall back to a DM.
+func (b *Bot) inServer(guildID, userID string) bool {
+	if guildID == "" {
+		return false
+	}
+	_, err := b.msg.GuildMember(guildID, userID)
+	if err == nil {
+		return true
+	}
+	var rest *discordgo.RESTError
+	if !errors.As(err, &rest) || rest.Message == nil || rest.Message.Code != discordgo.ErrCodeUnknownMember {
+		slog.Warn("look up member", "guild", guildID, "user", userID, "err", err)
+	}
+	return false
 }
 
 // serverName returns a server's name from the gateway cache, or "".
@@ -120,7 +144,7 @@ func notifyMeCommandDef() *discordgo.ApplicationCommand {
 		Options: []*discordgo.ApplicationCommandOption{
 			{Type: discordgo.ApplicationCommandOptionString, Name: "how", Description: "Leave it out to see your settings for every list", Choices: []*discordgo.ApplicationCommandOptionChoice{
 				{Name: "📬 By DM", Value: storage.NotifyDM},
-				{Name: "📣 A ping in the server's channel", Value: storage.NotifyChannel},
+				{Name: "📣 A ping in the notification channel", Value: storage.NotifyChannel},
 				{Name: "Both", Value: storage.NotifyBoth},
 			}},
 			listOption(),
@@ -152,8 +176,18 @@ func (b *Bot) setNotify(ctx context.Context, userID string, l list, mode string)
 	if !storage.IsGuildScope(l.Scope) && !l.isGroup() {
 		return infoEmbed("📬 Always by DM", "Alerts for your own list always come by DM."), false
 	}
+	st, err := b.store.Settings(ctx, l.Scope)
+	if err != nil {
+		slog.Warn("load settings", "err", err)
+	}
 	if l.isGroup() && mode != storage.NotifyDM {
-		return labelEmbed(withHint(errorEmbed("Groups don't have a channel yet, so their alerts always come by DM."), "Use /notify-me how:DM"), l), false
+		if st.Channel() == "" {
+			return labelEmbed(withHint(errorEmbed(fmt.Sprintf("**%s** doesn't have a channel, so its alerts come by DM.", escape(l.Name))),
+				"An admin can set one with /group settings channel:"), l), false
+		}
+		if !b.inServer(st.ChannelGuild, userID) {
+			return labelEmbed(errorEmbed(fmt.Sprintf("**%s**'s channel is in a server you're not in, so its alerts come to you by DM.", escape(l.Name))), l), false
+		}
 	}
 
 	name := b.scopeName(ctx, l.Scope)
@@ -175,14 +209,7 @@ func (b *Bot) setNotify(ctx context.Context, userID string, l list, mode string)
 		return labelEmbed(withHint(errorEmbed("Couldn't save that."), "Try again in a sec"), l), false
 	}
 
-	channelID := ""
-	if storage.IsGuildScope(l.Scope) {
-		st, err := b.store.Settings(ctx, l.Scope)
-		if err != nil {
-			slog.Warn("load settings", "err", err)
-		}
-		channelID = st.Channel()
-	}
+	channelID := st.Channel()
 	dm, mention := delivery(l.Scope, storage.NotifyPref{Mode: mode}, channelID != "")
 	e := successEmbed("🔔 Alerts updated", fmt.Sprintf("New episodes of what you follow in **%s**:\n%s", escape(name), describeDelivery(dm, mention, channelID)))
 	if storage.IsGuildScope(l.Scope) && channelID == "" && mode != storage.NotifyDM {
@@ -220,16 +247,16 @@ func (b *Bot) notifyOverview(ctx context.Context, i *discordgo.InteractionCreate
 	type row struct{ name, line string }
 	var rows []row
 	for sc := range scopes {
-		channelID := ""
-		if storage.IsGuildScope(sc) {
-			st, err := b.store.Settings(ctx, sc)
-			if err != nil {
-				slog.Warn("load settings", "err", err)
-			}
-			channelID = st.Channel()
+		st, err := b.store.Settings(ctx, sc)
+		if err != nil {
+			slog.Warn("load settings", "err", err)
 		}
+		channelID := st.Channel()
 		p := prefs[sc]
 		dm, mention := delivery(sc, p, channelID != "")
+		if mention && isGroupScope(sc) && !b.inServer(st.ChannelGuild, u.ID) {
+			dm, mention = true, false
+		}
 		line := b.scopeLabel(ctx, sc) + " · " + describeDelivery(dm, mention, channelID)
 		if p.DMFailed {
 			line += " · ⚠️ DMs to you aren't getting through"
@@ -349,8 +376,8 @@ func (b *Bot) dmFailureNotice(ctx context.Context, userID string) *discordgo.Mes
 	for _, sc := range scopes {
 		name := "**" + escape(b.scopeName(ctx, sc)) + "**"
 		instead := "so you'll miss alerts until you fix it"
-		if storage.IsGuildScope(sc) {
-			if st, err := b.store.Settings(ctx, sc); err == nil && st.Channel() != "" {
+		if st, err := b.store.Settings(ctx, sc); err == nil && st.Channel() != "" {
+			if storage.IsGuildScope(sc) || b.inServer(st.ChannelGuild, userID) {
 				instead = "so you're getting pinged in <#" + st.Channel() + "> instead"
 			}
 		}

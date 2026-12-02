@@ -34,6 +34,12 @@ func TestDelivery(t *testing.T) {
 		{"no channel, failed DMs: still try", guild, p(storage.NotifyDM, true), false, true, false},
 		{"group", "group:1", p("", false), false, true, false},
 		{"group, failed", "group:1", p(storage.NotifyDM, true), false, true, false},
+		{"group with a channel defaults to DM", "group:1", p("", false), true, true, false},
+		{"group channel", "group:1", p(storage.NotifyChannel, false), true, false, true},
+		{"group both", "group:1", p(storage.NotifyBoth, false), true, true, true},
+		{"group, failed DMs, with a channel", "group:1", p("", true), true, false, true},
+		{"group channel, but none set", "group:1", p(storage.NotifyChannel, false), false, true, false},
+		{"own list", dm, p(storage.NotifyChannel, false), true, true, false},
 	}
 	for _, c := range cases {
 		dm, mention := delivery(c.scope, c.pref, c.channel)
@@ -211,7 +217,7 @@ func TestSetNotify(t *testing.T) {
 	}
 
 	group := list{Scope: "group:1", Token: "g1", Name: "Family"}
-	if e, ok := tb.setNotify(ctx, "u1", group, storage.NotifyChannel); ok || !strings.Contains(e.Description, "don't have a channel") {
+	if e, ok := tb.setNotify(ctx, "u1", group, storage.NotifyChannel); ok || !strings.Contains(e.Description, "doesn't have a channel") {
 		t.Errorf("group channel: %+v", e)
 	}
 	if e, ok := tb.setNotify(ctx, "u1", list{Scope: dm}, storage.NotifyChannel); ok || !strings.Contains(e.Description, "always come by DM") {
