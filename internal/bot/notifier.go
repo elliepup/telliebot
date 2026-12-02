@@ -1,0 +1,298 @@
+package bot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/elliepup/telliebot/internal/pick"
+	"github.com/elliepup/telliebot/internal/storage"
+)
+
+const (
+	// tickEvery is how often the notifier wakes to send what's due.
+	tickEvery = time.Minute
+	// refreshEvery is how often a followed title's schedule is re-fetched.
+	// Air dates move, and TMDB only ever knows the next episode.
+	refreshEvery = 6 * time.Hour
+	// refreshBatch caps schedule lookups per tick. AniList allows about 30
+	// requests a minute, and picks share that.
+	refreshBatch = 5
+	// lateLimit is how late an announcement can still go out, after
+	// downtime. Older ones are skipped rather than pinging people about an
+	// episode from yesterday.
+	lateLimit = 6 * time.Hour
+	// dateOnlyHour is when, in a scope's time zone, an episode that only has
+	// an air date (TMDB) is announced.
+	dateOnlyHour = 12
+	// endGrace keeps a finished title followed until its last episode has
+	// had time to be announced everywhere.
+	endGrace = 2 * 24 * time.Hour
+)
+
+// messenger is the part of the Discord session the notifier uses, so tests
+// can capture messages.
+type messenger interface {
+	ChannelMessageSendComplex(channelID string, data *discordgo.MessageSend, options ...discordgo.RequestOption) (*discordgo.Message, error)
+	UserChannelCreate(recipientID string, options ...discordgo.RequestOption) (*discordgo.Channel, error)
+}
+
+// runNotifier refreshes schedules and sends due announcements until ctx is
+// done.
+func (b *Bot) runNotifier(ctx context.Context) {
+	t := time.NewTicker(tickEvery)
+	defer t.Stop()
+	lastPrune := time.Time{}
+	for {
+		b.refreshStale(ctx)
+		b.announceDue(ctx)
+		if now := b.now(); now.Sub(lastPrune) > 24*time.Hour {
+			if err := b.store.PruneAnnounced(ctx); err != nil {
+				slog.Warn("prune announcements", "err", err)
+			}
+			lastPrune = now
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// refreshStale re-fetches the schedules of a few titles that are due.
+func (b *Bot) refreshStale(ctx context.Context) {
+	keys, err := b.store.StaleFollowed(ctx, b.now().Add(-refreshEvery), refreshBatch)
+	if err != nil {
+		slog.Warn("list stale follows", "err", err)
+		return
+	}
+	for _, key := range keys {
+		if ctx.Err() != nil {
+			return
+		}
+		_, err := b.refresh(ctx, key)
+		var rl *pick.RateLimitError
+		if errors.As(err, &rl) {
+			slog.Info("rate-limited refreshing schedules; trying again next tick", "source", rl.Source)
+			return
+		}
+		if err != nil {
+			slog.Warn("refresh schedule", "id", key, "err", err)
+		}
+	}
+}
+
+// refresh fetches and stores a title's schedule. When the title has ended
+// and its last episode is safely past, its follows are dropped and every
+// scope that followed it is told.
+func (b *Bot) refresh(ctx context.Context, key string) (pick.Airing, error) {
+	src, ok := b.airingSource(key)
+	if !ok {
+		return pick.Airing{}, errUnavailable
+	}
+	rctx, cancel := context.WithTimeout(ctx, pickTimeout)
+	a, err := src.Airing(rctx, key)
+	cancel()
+	if errors.Is(err, pick.ErrNoResults) {
+		a, err = pick.Airing{Ended: true}, nil // gone from the source
+	}
+	if err != nil {
+		return a, err
+	}
+	if err := b.store.SaveAiring(ctx, key, a, b.now()); err != nil {
+		return a, err
+	}
+	if a.Ended {
+		b.maybeEnd(ctx, key)
+	}
+	return a, nil
+}
+
+func (b *Bot) airingSource(key string) (pick.AiringSource, bool) {
+	kind, ok := kindOfID(key)
+	if !ok {
+		return nil, false
+	}
+	src, ok := b.sources[kind].(pick.AiringSource)
+	return src, ok
+}
+
+// maybeEnd unfollows a finished title everywhere, once its last episode
+// is more than endGrace ago.
+func (b *Bot) maybeEnd(ctx context.Context, key string) {
+	last, err := b.store.LastEpisode(ctx, key)
+	if err != nil {
+		slog.Warn("last episode", "id", key, "err", err)
+		return
+	}
+	if !last.IsZero() && b.now().Sub(last) < endGrace {
+		return
+	}
+	title := b.title(ctx, key)
+	scopes, err := b.store.DropFollows(ctx, key)
+	if err != nil {
+		slog.Warn("drop follows", "id", key, "err", err)
+		return
+	}
+	slog.Info("title ended; unfollowed", "id", key, "scopes", len(scopes))
+	msg := fmt.Sprintf("🏁 **%s** has finished airing, so it's no longer followed here.", escape(title))
+	for _, sc := range scopes {
+		b.post(ctx, sc, &discordgo.MessageSend{Content: msg, AllowedMentions: &discordgo.MessageAllowedMentions{}})
+	}
+}
+
+// announceDue sends every announcement whose time has come.
+func (b *Bot) announceDue(ctx context.Context) {
+	now := b.now()
+	// Date-only episodes are due at noon local, which is up to a day either
+	// side of midnight UTC, so look a little wider and check each one.
+	due, err := b.store.Unannounced(ctx, now.Add(-lateLimit-36*time.Hour), now.Add(36*time.Hour))
+	if err != nil {
+		slog.Warn("list unannounced episodes", "err", err)
+		return
+	}
+	zones := map[string]*time.Location{}
+	for _, d := range due {
+		loc, ok := zones[d.Scope]
+		if !ok {
+			loc = b.location(ctx, d.Scope)
+			zones[d.Scope] = loc
+		}
+		at := dueTime(d.Episode, loc)
+		if at.After(now) {
+			continue
+		}
+		// Claim it first: a failed send is logged and dropped, never repeated.
+		first, err := b.store.MarkAnnounced(ctx, d.Scope, d.Item.ID, d.Episode)
+		if err != nil {
+			slog.Warn("mark announced", "err", err)
+			continue
+		}
+		if !first {
+			continue
+		}
+		if now.Sub(at) > lateLimit {
+			slog.Info("skipping late announcement", "scope", d.Scope, "id", d.Item.ID, "episode", d.Episode.Label())
+			continue
+		}
+		b.announce(ctx, d)
+	}
+}
+
+// dueTime is when an episode is announced: its air time, or noon local on
+// its air date when only the date is known.
+func dueTime(e pick.Episode, loc *time.Location) time.Time {
+	if !e.DateOnly {
+		return e.AirsAt
+	}
+	y, m, d := e.AirsAt.UTC().Date()
+	return time.Date(y, m, d, dateOnlyHour, 0, 0, 0, loc)
+}
+
+// location returns a scope's time zone, defaulting to UTC.
+func (b *Bot) location(ctx context.Context, scope string) *time.Location {
+	st, err := b.store.Settings(ctx, scope)
+	if err != nil {
+		slog.Warn("load settings", "scope", scope, "err", err)
+		return time.UTC
+	}
+	return loadLocation(st.Timezone)
+}
+
+func loadLocation(tz string) *time.Location {
+	if tz == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// announce posts one new-episode message to a scope, pinging its followers.
+func (b *Bot) announce(ctx context.Context, d storage.Scheduled) {
+	followers, err := b.store.Followers(ctx, d.Scope, d.Item.ID)
+	if err != nil || len(followers) == 0 {
+		return
+	}
+	msg := &discordgo.MessageSend{
+		Embeds:          []*discordgo.MessageEmbed{episodeEmbed(d.Item, d.Episode)},
+		AllowedMentions: &discordgo.MessageAllowedMentions{Users: followers},
+	}
+	if strings.HasPrefix(d.Scope, "guild:") {
+		mentions := make([]string, len(followers))
+		for k, u := range followers {
+			mentions[k] = "<@" + u + ">"
+		}
+		msg.Content = strings.Join(mentions, " ")
+	}
+	b.post(ctx, d.Scope, msg)
+}
+
+// post sends a message to a scope: the server's notification channel, or a
+// DM for a user scope.
+func (b *Bot) post(ctx context.Context, scope string, msg *discordgo.MessageSend) {
+	channelID := ""
+	switch {
+	case strings.HasPrefix(scope, "guild:"):
+		st, err := b.store.Settings(ctx, scope)
+		if err != nil {
+			slog.Warn("load settings", "scope", scope, "err", err)
+			return
+		}
+		channelID = st.ChannelID
+	case strings.HasPrefix(scope, "user:"):
+		ch, err := b.msg.UserChannelCreate(strings.TrimPrefix(scope, "user:"))
+		if err != nil {
+			slog.Warn("open DM", "scope", scope, "err", err)
+			return
+		}
+		channelID = ch.ID
+	}
+	if channelID == "" {
+		slog.Warn("no channel to post to", "scope", scope)
+		return
+	}
+	if _, err := b.msg.ChannelMessageSendComplex(channelID, msg); err != nil {
+		// Usually a deleted channel, missing permissions, or closed DMs.
+		slog.Warn("post notification", "scope", scope, "channel", channelID, "err", err)
+	}
+}
+
+// episodeEmbed is the card for a new episode.
+func episodeEmbed(r pick.Result, e pick.Episode) *discordgo.MessageEmbed {
+	color := r.Color
+	if color == 0 {
+		color = defaultColors[r.Kind]
+	}
+	headline := e.Label() + " just aired"
+	if e.DateOnly {
+		headline = e.Label() + " is out today"
+	}
+	var desc []string
+	if e.Name != "" {
+		desc = append(desc, "*"+escape(e.Name)+"*")
+	}
+	if !e.DateOnly {
+		desc = append(desc, fmt.Sprintf("Aired <t:%d:t>", e.AirsAt.Unix()))
+	}
+	em := &discordgo.MessageEmbed{
+		Author:      &discordgo.MessageEmbedAuthor{Name: "📺 New episode"},
+		Title:       truncate(r.Title+" · "+headline, 256),
+		URL:         r.URL,
+		Description: strings.Join(desc, "\n"),
+		Color:       color,
+		Footer:      &discordgo.MessageEmbedFooter{Text: "🔔 Following · /unfollow to stop"},
+	}
+	if r.ImageURL != "" {
+		em.Thumbnail = &discordgo.MessageEmbedThumbnail{URL: r.ImageURL}
+	}
+	return em
+}

@@ -36,6 +36,10 @@ func (f *fakeTMDB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"results":[]}`)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/tv/") { // show details
+		fmt.Fprint(w, `{"status":"Ended","videos":{"results":[]}}`)
+		return
+	}
 	p, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	f.mu.Lock()
 	if p == 1 {

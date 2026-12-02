@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	_ "time/tzdata" // time zones for notifications, even without a system zoneinfo
 
 	"github.com/elliepup/telliebot/internal/anilist"
 	"github.com/elliepup/telliebot/internal/bot"

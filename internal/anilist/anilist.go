@@ -42,6 +42,7 @@ const mediaFields = `
       seasonYear
       genres
       isAdult
+      status
       trailer { id site }`
 
 // Null variables are ignored by AniList, so unset filters simply drop out.
@@ -117,6 +118,7 @@ type media struct {
 	SeasonYear   int      `json:"seasonYear"`
 	Genres       []string `json:"genres"`
 	IsAdult      bool     `json:"isAdult"`
+	Status       string   `json:"status"`
 	Trailer      *struct {
 		ID   string `json:"id"`
 		Site string `json:"site"`
@@ -449,7 +451,17 @@ func toResult(m media) pick.Result {
 		Fields:      fields,
 		Source:      "AniList",
 		TrailerURL:  m.trailerURL(),
+		Ongoing:     m.Format != "MOVIE" && ongoing(m.Status),
 	}
+}
+
+// ongoing reports whether a media status means more episodes are coming.
+func ongoing(status string) bool {
+	switch status {
+	case "RELEASING", "NOT_YET_RELEASED", "HIATUS":
+		return true
+	}
+	return false
 }
 
 func formatLabel(f string) string {
