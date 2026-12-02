@@ -84,6 +84,8 @@ Follow a show or anime that's still airing to get pinged when new episodes come 
   show or anime (type to search, or pick from the watchlist), and `/unfollow title:` stops it
 - Each person follows for themselves. In a server, one message goes to the notification channel
   and pings everyone following that title. In DMs, the bot DMs you
+- `/following` shows what you follow, soonest next episode first, with a menu to unfollow any of
+  them. Only you see it
 - `/schedule` shows the coming week's episodes for everything followed in the server (or DM)
 - `/notifications [channel] [timezone]` shows or changes where pings go and the time zone. It's
   limited to people with **Manage Server** by default. Until a channel is set, the channel of the
@@ -118,7 +120,7 @@ is in and in DMs.
 **Using a group's list**
 
 - `/group use group:` makes a group your **active list**, everywhere. `/pick`, `/vote`,
-  `/watchlist`, `/follow`, `/unfollow`, `/schedule`, and `/search` then use it. Choose "This
+  `/watchlist`, `/follow`, `/unfollow`, `/following`, `/schedule`, and `/search` then use it. Choose "This
   server's list" (or "Your own list" in DMs) to go back
 - Those commands also take a `list:` option, to use another list just once
 - Cards show which group they're for in the footer, and their buttons keep acting on that group's

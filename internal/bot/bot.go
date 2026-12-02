@@ -223,6 +223,11 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 			},
 		},
 		{
+			Name:        "following",
+			Description: "See the shows and anime you get new-episode pings for",
+			Options:     []*discordgo.ApplicationCommandOption{listOption()},
+		},
+		{
 			Name:        "search",
 			Description: "Look up a show, movie, or anime by name",
 			Options: []*discordgo.ApplicationCommandOption{
@@ -302,6 +307,8 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 			b.handleFollow(i, l, stringOption(data.Options, "title"))
 		case "unfollow":
 			b.handleUnfollowCommand(i, l, stringOption(data.Options, "title"))
+		case "following":
+			b.handleFollowing(i, l)
 		case "search":
 			b.handleSearch(i, l, stringOption(data.Options, "title"))
 		case "schedule":
@@ -324,7 +331,7 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 // they run.
 var usesList = map[string]bool{
 	"pick": true, "vote": true, "watchlist": true, "follow": true,
-	"unfollow": true, "search": true, "schedule": true,
+	"unfollow": true, "following": true, "search": true, "schedule": true,
 }
 
 // stringOption returns a string option's value, or "" if it wasn't given.
