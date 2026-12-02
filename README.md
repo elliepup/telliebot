@@ -172,11 +172,40 @@ docker run -d --name telliebot --env-file .env --restart unless-stopped \
   -v telliebot-data:/data telliebot
 ```
 
-The database lives in the `telliebot-data` volume, so it survives rebuilds. To back it up:
+The database lives in the `telliebot-data` volume, so it survives rebuilds.
+
+### Backups
+
+The bot can back up its own database once a day. It's off unless you set `BACKUP_DIR`, so if you
+already back up the whole machine you can leave it off.
+
+- Each day after `BACKUP_HOUR` (UTC, default 3), it writes `telliebot-YYYY-MM-DD.db` to
+  `BACKUP_DIR`, using SQLite's `VACUUM INTO`, which is safe while the bot runs. Each copy is checked
+  before it's kept
+- It keeps the newest `BACKUP_KEEP` (default 7) and deletes older ones, only after a new backup
+  succeeds. It skips a backup rather than fill the disk
+- Failures are logged as errors, and a warning is logged when the newest backup is over 2 days old
+
+With Docker Compose, mount a folder on the host so backups survive the volume being removed. The
+container runs as user 65532, so give it the folder first:
 
 ```sh
-docker run --rm -v telliebot_telliebot-data:/data -v "$PWD":/backup alpine \
-  cp /data/telliebot.db /backup/telliebot-backup.db
+mkdir -p backups && sudo chown 65532:65532 backups
+```
+
+Then uncomment the backups line in `compose.yaml`, set `BACKUP_DIR=/backups` in `.env`, and
+restart. The bot won't start if it can't write to `BACKUP_DIR`, so a wrong setting shows up right
+away. Copying backups off the machine (rsync, a cloud bucket) is up to you.
+
+To restore, stop the bot, replace the database with a backup, and start it again. Remove the
+`-wal` and `-shm` files too: they belong to the old database. Migrations bring an older backup up to
+date.
+
+```sh
+docker compose stop telliebot
+docker run --rm -v telliebot_telliebot-data:/data -v "$PWD/backups":/backups alpine sh -c \
+  'rm -f /data/telliebot.db-wal /data/telliebot.db-shm && cp /backups/telliebot-2026-12-01.db /data/telliebot.db && chown 65532:65532 /data/telliebot.db'
+docker compose start telliebot
 ```
 
 (Compose prefixes the volume name with the project name. Check it with `docker volume ls`.)

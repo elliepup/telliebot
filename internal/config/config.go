@@ -3,7 +3,9 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -21,6 +23,13 @@ type Config struct {
 	TMDBAPIKey string
 	// DBPath is where the SQLite database (seen list, watchlist) lives.
 	DBPath string
+	// BackupDir, if set, turns on daily database backups into that folder.
+	BackupDir string
+	// BackupHour is the hour (0-23, UTC) after which each day's backup is
+	// made.
+	BackupHour int
+	// BackupKeep is how many daily backups to keep.
+	BackupKeep int
 }
 
 // Load reads configuration from the environment, falling back to a .env
@@ -37,8 +46,29 @@ func Load() (Config, error) {
 	if c.DBPath == "" {
 		c.DBPath = "telliebot.db"
 	}
+	c.BackupDir = strings.TrimSpace(os.Getenv("BACKUP_DIR"))
+	var err error
+	if c.BackupHour, err = intEnv("BACKUP_HOUR", 3, 0, 23); err != nil {
+		return c, err
+	}
+	if c.BackupKeep, err = intEnv("BACKUP_KEEP", 7, 1, 365); err != nil {
+		return c, err
+	}
 	if c.BotToken == "" {
 		return c, errors.New("BOT_TOKEN is not set")
 	}
 	return c, nil
+}
+
+// intEnv reads a whole number from the environment, or def if unset.
+func intEnv(name string, def, lo, hi int) (int, error) {
+	s := strings.TrimSpace(os.Getenv(name))
+	if s == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < lo || n > hi {
+		return def, fmt.Errorf("%s must be a whole number from %d to %d, not %q", name, lo, hi, s)
+	}
+	return n, nil
 }
