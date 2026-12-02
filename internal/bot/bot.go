@@ -235,6 +235,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 				{Type: str, Name: "timezone", Description: "Your time zone, like America/New_York", Autocomplete: true},
 			},
 		},
+		groupCommandDef(),
 	}
 }
 
@@ -278,6 +279,8 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 			b.handleSchedule(i)
 		case "notifications":
 			b.handleNotifications(i, data.Options)
+		case "group":
+			b.handleGroup(i)
 		}
 
 	case discordgo.InteractionApplicationCommandAutocomplete:

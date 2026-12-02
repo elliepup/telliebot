@@ -47,6 +47,9 @@ func (b *Bot) onComponent(i *discordgo.InteractionCreate) {
 		b.handleFollow(i, strings.TrimPrefix(id, followPrefix))
 	case strings.HasPrefix(id, unfollowPrefix):
 		b.handleUnfollowButton(i, strings.TrimPrefix(id, unfollowPrefix))
+	case strings.HasPrefix(id, groupJoinPrefix), strings.HasPrefix(id, groupDeclinePrefix),
+		strings.HasPrefix(id, groupDeletePrefix), id == groupCancelID:
+		b.handleGroupButton(i, id)
 	}
 }
 

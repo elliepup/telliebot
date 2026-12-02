@@ -109,6 +109,22 @@ Movies and shows only appear in `/pick` once `TMDB_API_KEY` is set.
 Movie and Show picks skip anime (Japanese animation), since **Anime** already covers it, and
 other animation is kept. Show picks also skip kids', news, reality, soap, and talk shows.
 
+### Groups
+
+A group is a set of people who watch together, like a family or friends spread across servers.
+Groups work in any server the bot is in and in DMs. (Group watchlists and notifications are coming;
+see [#22](https://github.com/elliepup/telliebot/issues/22).)
+
+- `/group create name:` makes a group, with you as the owner
+- `/group invite user:` posts an invite with **Join** and **Decline** buttons that only that person
+  can use. Leave out `user` to get a code instead, for people elsewhere: it works 10 times, and
+  they join with `/group join code:`. Invites expire after 24 hours
+- `/group members`, `/group list`, `/group leave`
+- Admins can `/group kick` members and change `/group settings` (whether any member can invite,
+  or only admins). The owner can also make admins with `/group role`, `/group rename`,
+  `/group transfer` ownership, and `/group delete` the group after confirming
+- Limits: 50 members per group, 10 groups per person, 20 open invites per group
+
 ## Setup
 
 1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications).

@@ -464,12 +464,7 @@ func (b *Bot) onAutocomplete(i *discordgo.InteractionCreate) {
 	defer cancel()
 
 	data := i.ApplicationCommandData()
-	var focused *discordgo.ApplicationCommandInteractionDataOption
-	for _, o := range data.Options {
-		if o.Focused {
-			focused = o
-		}
-	}
+	focused := findFocused(data.Options)
 	if focused == nil {
 		return
 	}
@@ -477,6 +472,8 @@ func (b *Bot) onAutocomplete(i *discordgo.InteractionCreate) {
 
 	var choices []*discordgo.ApplicationCommandOptionChoice
 	switch data.Name {
+	case "group":
+		choices = b.groupChoices(ctx, userOf(i).ID, typed)
 	case "follow":
 		rs := matching(b.followCandidates(ctx, scopeOf(i)), typed)
 		rs = append(rs, b.searchTitles(ctx, typed, b.airingKinds(), autocompleteTimeout)...)
@@ -513,6 +510,20 @@ func (b *Bot) airingKinds() []pick.Kind {
 		}
 	}
 	return out
+}
+
+// findFocused returns the option being typed in, looking inside
+// subcommands too.
+func findFocused(opts []*discordgo.ApplicationCommandInteractionDataOption) *discordgo.ApplicationCommandInteractionDataOption {
+	for _, o := range opts {
+		if o.Focused {
+			return o
+		}
+		if f := findFocused(o.Options); f != nil {
+			return f
+		}
+	}
+	return nil
 }
 
 // followCandidates are the shows and anime on a scope's watchlist, ongoing
