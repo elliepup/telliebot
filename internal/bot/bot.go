@@ -75,6 +75,7 @@ type Bot struct {
 	votesMu sync.Mutex
 	votes   map[string]*vote // open votes by ID
 
+	search       *searcher
 	msg          messenger        // b.s, swapped out in tests
 	now          func() time.Time // time.Now, swapped out in tests
 	stopNotifier context.CancelFunc
@@ -95,7 +96,7 @@ func New(token, guildID string, sources map[pick.Kind]pick.Source, store *storag
 	}
 	s.Identify.Intents = discordgo.IntentsGuilds
 
-	b := &Bot{s: s, guildID: guildID, sources: sources, store: store, votes: map[string]*vote{}, msg: s, now: time.Now}
+	b := &Bot{s: s, guildID: guildID, sources: sources, store: store, votes: map[string]*vote{}, search: newSearcher(), msg: s, now: time.Now}
 	for k := range sources {
 		b.kinds = append(b.kinds, k)
 	}
@@ -199,7 +200,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 			Name:        "follow",
 			Description: "Get pinged when new episodes of a show or anime air",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: str, Name: "title", Description: "A show or anime from your watchlist", Required: true, Autocomplete: true},
+				{Type: str, Name: "title", Description: "A show or anime: type to search, or pick from your watchlist", Required: true, Autocomplete: true},
 			},
 		},
 		{
@@ -207,6 +208,13 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 			Description: "Stop new-episode pings for a title",
 			Options: []*discordgo.ApplicationCommandOption{
 				{Type: str, Name: "title", Description: "One of the titles you follow", Required: true, Autocomplete: true},
+			},
+		},
+		{
+			Name:        "search",
+			Description: "Look up a show, movie, or anime by name",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: str, Name: "title", Description: "What to look for", Required: true, Autocomplete: true},
 			},
 		},
 		{
@@ -264,6 +272,8 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 			b.handleFollow(i, stringOption(data.Options, "title"))
 		case "unfollow":
 			b.handleUnfollowCommand(i, stringOption(data.Options, "title"))
+		case "search":
+			b.handleSearch(i, stringOption(data.Options, "title"))
 		case "schedule":
 			b.handleSchedule(i)
 		case "notifications":

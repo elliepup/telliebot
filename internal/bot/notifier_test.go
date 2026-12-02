@@ -345,11 +345,11 @@ func TestZoneChoices(t *testing.T) {
 
 func TestTitleChoices(t *testing.T) {
 	rs := []pick.Result{frieren, severance, frieren}
-	got := titleChoices(rs, "FRI")
-	if len(got) != 1 || got[0].Value != frieren.ID || got[0].Name != "Frieren · Anime" {
+	got := titleChoices(matching(rs, "  FRI "))
+	if len(got) != 1 || got[0].Value != frieren.ID || got[0].Name != "Frieren · Anime · Airing" {
 		t.Errorf("got %+v", got)
 	}
-	if got := titleChoices(rs, ""); len(got) != 2 {
+	if got := titleChoices(matching(rs, "")); len(got) != 2 {
 		t.Errorf("duplicates should be dropped: %+v", got)
 	}
 }
