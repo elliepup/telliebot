@@ -14,6 +14,7 @@ import (
 	"github.com/elliepup/telliebot/internal/backup"
 	"github.com/elliepup/telliebot/internal/bot"
 	"github.com/elliepup/telliebot/internal/config"
+	"github.com/elliepup/telliebot/internal/logging"
 	"github.com/elliepup/telliebot/internal/pick"
 	"github.com/elliepup/telliebot/internal/storage"
 	"github.com/elliepup/telliebot/internal/tmdb"
@@ -23,6 +24,7 @@ import (
 var version = "dev"
 
 func main() {
+	slog.SetDefault(logging.New(os.Stderr))
 	slog.Info("starting telliebot", "version", version)
 	cfg, err := config.Load()
 	if err != nil {
