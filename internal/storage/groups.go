@@ -39,6 +39,10 @@ var (
 	ErrTooManyInvites  = errors.New("too many open invites")
 	ErrInviteInvalid   = errors.New("invite expired or used up")
 	ErrInviteNotForYou = errors.New("invite is for someone else")
+	// ErrNotAllowed means the person's current role doesn't allow a change.
+	// Callers check roles first to explain why; this catches a role that
+	// changed in between, like two transfers at once.
+	ErrNotAllowed = errors.New("role doesn't allow this")
 )
 
 // GroupScope is the list scope of a group.
@@ -318,10 +322,26 @@ func (s *Store) DeclineInvite(ctx context.Context, code, userID string) (Invite,
 	return inv, err
 }
 
-// RemoveMember takes a user out of a group, along with their follows in
-// it. What they saved to its watchlist stays. The owner can't be removed;
-// transfer ownership or delete the group instead.
-func (s *Store) RemoveMember(ctx context.Context, groupID int64, userID string) error {
+// CanKick says whether someone with role by can remove someone with role
+// target: the owner can remove anyone else, and admins can remove members.
+func CanKick(by, target Role) bool {
+	switch by {
+	case Owner:
+		return target != Owner
+	case Admin:
+		return target == Member
+	}
+	return false
+}
+
+func isOwner(r Role) bool   { return r == Owner }
+func canManage(r Role) bool { return r == Owner || r == Admin }
+
+// asRole runs fn in a transaction, with by's role, if that role in the group passes allowed,
+// checked in that same transaction so it can't change in between. It
+// returns ErrNoGroup if the group is gone and ErrNotAllowed if by isn't
+// allowed (or isn't a member).
+func (s *Store) asRole(ctx context.Context, groupID int64, by string, allowed func(Role) bool, fn func(tx *sql.Tx, role Role) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -329,91 +349,115 @@ func (s *Store) RemoveMember(ctx context.Context, groupID int64, userID string) 
 	defer tx.Rollback()
 
 	var r Role
-	err = tx.QueryRowContext(ctx, `SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`, groupID, userID).Scan(&r)
+	err = tx.QueryRowContext(ctx, `SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`, groupID, by).Scan(&r)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotMember
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM groups WHERE id = ?)`, groupID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNoGroup
+		}
+		return ErrNotAllowed
 	} else if err != nil {
 		return err
 	}
-	if r == Owner {
-		return errors.New("storage: can't remove a group's owner")
+	if !allowed(r) {
+		return ErrNotAllowed
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM group_members WHERE group_id = ? AND user_id = ?`, groupID, userID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM follows WHERE scope = ? AND user_id = ?`, GroupScope(groupID), userID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE user_prefs SET active_scope = '' WHERE user_id = ? AND active_scope = ?`, userID, GroupScope(groupID)); err != nil {
+	if err := fn(tx, r); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// SetRole makes a member an admin or a plain member. Ownership changes go
-// through TransferOwnership.
-func (s *Store) SetRole(ctx context.Context, groupID int64, userID string, role Role) error {
+// RemoveMember takes a user out of a group, along with their follows in
+// it. What they saved to its watchlist stays. by is who's removing them:
+// the user themselves to leave, or someone CanKick allows. The owner can't
+// be removed; transfer ownership or delete the group instead.
+func (s *Store) RemoveMember(ctx context.Context, groupID int64, by, userID string) error {
+	anyRole := func(Role) bool { return true }
+	return s.asRole(ctx, groupID, by, anyRole, func(tx *sql.Tx, byRole Role) error {
+		var r Role
+		err := tx.QueryRowContext(ctx, `SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`, groupID, userID).Scan(&r)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotMember
+		} else if err != nil {
+			return err
+		}
+		if r == Owner {
+			return errors.New("storage: can't remove a group's owner")
+		}
+		if by != userID && !CanKick(byRole, r) {
+			return ErrNotAllowed
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM group_members WHERE group_id = ? AND user_id = ?`, groupID, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM follows WHERE scope = ? AND user_id = ?`, GroupScope(groupID), userID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE user_prefs SET active_scope = '' WHERE user_id = ? AND active_scope = ?`, userID, GroupScope(groupID))
+		return err
+	})
+}
+
+// SetRole makes a member an admin or a plain member. Only the owner (by)
+// can. Ownership changes go through TransferOwnership.
+func (s *Store) SetRole(ctx context.Context, groupID int64, by, userID string, role Role) error {
 	if role != Admin && role != Member {
 		return errors.New("storage: SetRole only sets admin or member")
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ? AND role != 'owner'`,
-		role, groupID, userID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotMember
-	}
-	return nil
+	return s.asRole(ctx, groupID, by, isOwner, func(tx *sql.Tx, _ Role) error {
+		res, err := tx.ExecContext(ctx, `UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ? AND role != 'owner'`,
+			role, groupID, userID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotMember
+		}
+		return nil
+	})
 }
 
-// TransferOwnership makes another member the owner; the old owner becomes
-// an admin.
-func (s *Store) TransferOwnership(ctx context.Context, groupID int64, toUserID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+// TransferOwnership makes another member the owner; the old owner (by)
+// becomes an admin. Only the owner can.
+func (s *Store) TransferOwnership(ctx context.Context, groupID int64, by, toUserID string) error {
+	return s.asRole(ctx, groupID, by, isOwner, func(tx *sql.Tx, _ Role) error {
+		res, err := tx.ExecContext(ctx, `UPDATE group_members SET role = 'owner' WHERE group_id = ? AND user_id = ? AND role != 'owner'`, groupID, toUserID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotMember
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE group_members SET role = 'admin' WHERE group_id = ? AND user_id = ?`, groupID, by); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE groups SET owner_id = ? WHERE id = ?`, toUserID, groupID)
 		return err
-	}
-	defer tx.Rollback()
-
-	res, err := tx.ExecContext(ctx, `UPDATE group_members SET role = 'owner' WHERE group_id = ? AND user_id = ? AND role != 'owner'`, groupID, toUserID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotMember
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE group_members SET role = 'admin' WHERE group_id = ? AND role = 'owner' AND user_id != ?`, groupID, toUserID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE groups SET owner_id = ? WHERE id = ?`, toUserID, groupID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
-// RenameGroup changes a group's name.
-func (s *Store) RenameGroup(ctx context.Context, groupID int64, name string) error {
-	return s.updateGroup(ctx, `UPDATE groups SET name = ? WHERE id = ?`, name, groupID)
+// RenameGroup changes a group's name. Only the owner (by) can.
+func (s *Store) RenameGroup(ctx context.Context, groupID int64, by, name string) error {
+	return s.asRole(ctx, groupID, by, isOwner, func(tx *sql.Tx, _ Role) error {
+		_, err := tx.ExecContext(ctx, `UPDATE groups SET name = ? WHERE id = ?`, name, groupID)
+		return err
+	})
 }
 
 // SetInvitePolicy sets who can invite: InvitesAdmins or InvitesAnyone.
-func (s *Store) SetInvitePolicy(ctx context.Context, groupID int64, policy string) error {
+// Only admins and the owner (by) can.
+func (s *Store) SetInvitePolicy(ctx context.Context, groupID int64, by, policy string) error {
 	if policy != InvitesAdmins && policy != InvitesAnyone {
 		return errors.New("storage: unknown invite policy")
 	}
-	return s.updateGroup(ctx, `UPDATE groups SET invites = ? WHERE id = ?`, policy, groupID)
-}
-
-func (s *Store) updateGroup(ctx context.Context, q string, args ...any) error {
-	res, err := s.db.ExecContext(ctx, q, args...)
-	if err != nil {
+	return s.asRole(ctx, groupID, by, canManage, func(tx *sql.Tx, _ Role) error {
+		_, err := tx.ExecContext(ctx, `UPDATE groups SET invites = ? WHERE id = ?`, policy, groupID)
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoGroup
-	}
-	return nil
+	})
 }
 
 // GroupStats counts what deleting a group would throw away.
@@ -426,33 +470,23 @@ func (s *Store) GroupStats(ctx context.Context, groupID int64) (saved, follows i
 }
 
 // DeleteGroup deletes a group with its members, invites, and everything in
-// its lists.
-func (s *Store) DeleteGroup(ctx context.Context, groupID int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	res, err := tx.ExecContext(ctx, `DELETE FROM groups WHERE id = ?`, groupID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoGroup
-	}
-	// Lists aren't tied to groups by foreign key, since every kind of scope
-	// shares them.
-	scope := GroupScope(groupID)
-	for _, table := range []string{"watchlist", "seen", "follows", "notified", "scope_settings", "notify_prefs"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE scope = ?`, scope); err != nil {
+// its lists. Only the owner (by) can.
+func (s *Store) DeleteGroup(ctx context.Context, groupID int64, by string) error {
+	return s.asRole(ctx, groupID, by, isOwner, func(tx *sql.Tx, _ Role) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM groups WHERE id = ?`, groupID); err != nil {
 			return err
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE user_prefs SET active_scope = '' WHERE active_scope = ?`, scope); err != nil {
+		// Lists aren't tied to groups by foreign key, since every kind of
+		// scope shares them.
+		scope := GroupScope(groupID)
+		for _, table := range []string{"watchlist", "seen", "follows", "notified", "scope_settings", "notify_prefs"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE scope = ?`, scope); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE user_prefs SET active_scope = '' WHERE active_scope = ?`, scope)
 		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // ActiveList returns the scope a user has made their active list, or ""

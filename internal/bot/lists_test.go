@@ -132,7 +132,7 @@ func TestResolveList(t *testing.T) {
 
 	// Kicked: the next command falls back and says so, once.
 	tb.store.SetActiveList(ctx, sam.ID, "group:"+gid) // as if it hadn't been reset
-	tb.store.RemoveMember(ctx, id, sam.ID)
+	tb.store.RemoveMember(ctx, id, sam.ID, sam.ID)
 	tb.store.SetActiveList(ctx, sam.ID, "group:"+gid)
 	l, deny = tb.resolveList(ctx, i, "")
 	if deny != "" || l.Scope != "guild:1" || !strings.Contains(l.Note, "back on the server's list") {
@@ -157,7 +157,7 @@ func TestClickList(t *testing.T) {
 	if l, deny := tb.clickList(ctx, inGuild(eve), ""); deny != "" || l.Scope != "guild:1" {
 		t.Errorf("default list: %+v %q", l, deny)
 	}
-	tb.store.DeleteGroup(ctx, id)
+	tb.store.DeleteGroup(ctx, id, nick.ID)
 	if _, deny := tb.clickList(ctx, inGuild(sam), tok); !strings.Contains(deny, "no longer exists") {
 		t.Errorf("deleted group: %q", deny)
 	}
