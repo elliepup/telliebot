@@ -85,14 +85,13 @@ func canInvite(r storage.Role, policy string) bool {
 func canManage(r storage.Role) bool { return r == storage.Owner || r == storage.Admin }
 
 // canKick: the owner can remove anyone else; admins can remove members.
-func canKick(by, target storage.Role) bool {
-	switch by {
-	case storage.Owner:
-		return target != storage.Owner
-	case storage.Admin:
-		return target == storage.Member
-	}
-	return false
+func canKick(by, target storage.Role) bool { return storage.CanKick(by, target) }
+
+// roleChanged explains a write that storage refused because the person's
+// role changed after the handler checked it, like two transfers at once.
+func roleChanged(m storage.Membership) groupReply {
+	return show(withHint(errorEmbed(fmt.Sprintf("Your role in **%s** just changed, so nothing was changed.", escape(m.Name))),
+		"Check it with /group members"))
 }
 
 func roleLabel(r storage.Role) string {
@@ -249,9 +248,9 @@ func (b *Bot) groupCommand(ctx context.Context, a actor, args groupArgs) groupRe
 	case "role":
 		r = b.groupRole(ctx, a, m, args)
 	case "settings":
-		r = b.groupSettings(ctx, m, args)
+		r = b.groupSettings(ctx, a, m, args)
 	case "rename":
-		r = b.groupRename(ctx, m, args)
+		r = b.groupRename(ctx, a, m, args)
 	case "transfer":
 		r = b.groupTransfer(ctx, a, m, args)
 	case "delete":
@@ -425,7 +424,7 @@ func (b *Bot) groupLeave(ctx context.Context, a actor, m storage.Membership) gro
 		}
 		return b.groupDeletePrompt(ctx, m)
 	}
-	if err := b.store.RemoveMember(ctx, m.ID, a.ID); err != nil {
+	if err := b.store.RemoveMember(ctx, m.ID, a.ID, a.ID); err != nil {
 		slog.Error("leave group", "err", err)
 		return fail(groupErrorMessage)
 	}
@@ -483,7 +482,11 @@ func (b *Bot) groupKick(ctx context.Context, a actor, m storage.Membership, args
 		}
 		return fail("Only admins can remove members from **%s**.", escape(m.Name))
 	}
-	if err := b.store.RemoveMember(ctx, m.ID, target); err != nil {
+	if err := b.store.RemoveMember(ctx, m.ID, a.ID, target); errors.Is(err, storage.ErrNotAllowed) {
+		return roleChanged(m)
+	} else if errors.Is(err, storage.ErrNotMember) {
+		return fail("<@%s> isn't in **%s**.", target, escape(m.Name))
+	} else if err != nil {
 		slog.Error("remove member", "err", err)
 		return fail(groupErrorMessage)
 	}
@@ -502,7 +505,9 @@ func (b *Bot) groupRole(ctx context.Context, a actor, m storage.Membership, args
 	if role != storage.Admin && role != storage.Member {
 		return fail("Pick admin or member.")
 	}
-	if err := b.store.SetRole(ctx, m.ID, target, role); errors.Is(err, storage.ErrNotMember) {
+	if err := b.store.SetRole(ctx, m.ID, a.ID, target, role); errors.Is(err, storage.ErrNotAllowed) {
+		return roleChanged(m)
+	} else if errors.Is(err, storage.ErrNotMember) {
 		return fail("<@%s> isn't in **%s**.", target, escape(m.Name))
 	} else if err != nil {
 		slog.Error("set role", "err", err)
@@ -515,7 +520,7 @@ func (b *Bot) groupRole(ctx context.Context, a actor, m storage.Membership, args
 	return show(successEmbed("🛡️ Role changed", fmt.Sprintf("<@%s> is now %s %s of **%s**.", target, article, roleLabel(role), escape(m.Name))))
 }
 
-func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args groupArgs) groupReply {
+func (b *Bot) groupSettings(ctx context.Context, a actor, m storage.Membership, args groupArgs) groupReply {
 	tz, hasTZ := args.opts["timezone"]
 	ch, hasCh := args.opts["channel"]
 	noCh := false
@@ -567,7 +572,9 @@ func (b *Bot) groupSettings(ctx context.Context, m storage.Membership, args grou
 		}
 	}
 	if policy := args.str("invites"); policy != "" {
-		if err := b.store.SetInvitePolicy(ctx, m.ID, policy); err != nil {
+		if err := b.store.SetInvitePolicy(ctx, m.ID, a.ID, policy); errors.Is(err, storage.ErrNotAllowed) {
+			return roleChanged(m)
+		} else if err != nil {
 			slog.Error("set invite policy", "err", err)
 			return fail(groupErrorMessage)
 		}
@@ -620,7 +627,7 @@ func capitalize(s string) string {
 	return strings.ToUpper(string(r[0])) + string(r[1:])
 }
 
-func (b *Bot) groupRename(ctx context.Context, m storage.Membership, args groupArgs) groupReply {
+func (b *Bot) groupRename(ctx context.Context, a actor, m storage.Membership, args groupArgs) groupReply {
 	if m.Role != storage.Owner {
 		return fail("Only the owner can rename **%s**.", escape(m.Name))
 	}
@@ -628,7 +635,9 @@ func (b *Bot) groupRename(ctx context.Context, m storage.Membership, args groupA
 	if !ok {
 		return fail("Group names need 1 to %d characters.", maxGroupNameLen)
 	}
-	if err := b.store.RenameGroup(ctx, m.ID, name); err != nil {
+	if err := b.store.RenameGroup(ctx, m.ID, a.ID, name); errors.Is(err, storage.ErrNotAllowed) {
+		return roleChanged(m)
+	} else if err != nil {
 		slog.Error("rename group", "err", err)
 		return fail(groupErrorMessage)
 	}
@@ -643,7 +652,9 @@ func (b *Bot) groupTransfer(ctx context.Context, a actor, m storage.Membership, 
 	if target == a.ID {
 		return fail("You already own **%s**.", escape(m.Name))
 	}
-	if err := b.store.TransferOwnership(ctx, m.ID, target); errors.Is(err, storage.ErrNotMember) {
+	if err := b.store.TransferOwnership(ctx, m.ID, a.ID, target); errors.Is(err, storage.ErrNotAllowed) {
+		return roleChanged(m)
+	} else if errors.Is(err, storage.ErrNotMember) {
 		return fail("<@%s> isn't in **%s**. Invite them first.", target, escape(m.Name))
 	} else if err != nil {
 		slog.Error("transfer group", "err", err)
@@ -772,15 +783,17 @@ func (b *Bot) groupButton(ctx context.Context, a actor, id string, card *discord
 		if err != nil {
 			return fail(groupErrorMessage)
 		}
-		// Check again: ownership may have changed since the prompt.
-		if r, err := b.store.RoleIn(ctx, gid, a.ID); err != nil || r != storage.Owner {
-			return groupReply{Embed: errorEmbed("Only the owner can delete this group."), Update: true}
-		}
 		g, err := b.store.Group(ctx, gid)
 		if err == nil {
-			err = b.store.DeleteGroup(ctx, gid)
+			// Checks ownership again as it deletes: it may have changed
+			// since the prompt.
+			err = b.store.DeleteGroup(ctx, gid, a.ID)
 		}
-		if err != nil {
+		if errors.Is(err, storage.ErrNotAllowed) {
+			return groupReply{Embed: errorEmbed("Only the owner can delete this group."), Update: true}
+		} else if errors.Is(err, storage.ErrNoGroup) {
+			return groupReply{Embed: infoEmbed("Already deleted", "That group no longer exists."), Update: true}
+		} else if err != nil {
 			slog.Error("delete group", "err", err)
 			return groupReply{Embed: errorEmbed(groupErrorMessage), Update: true}
 		}

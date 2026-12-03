@@ -176,13 +176,13 @@ func TestRolesAndTransfer(t *testing.T) {
 	s.RedeemInvite(ctx, "OPEN", "a", t0)
 	s.RedeemInvite(ctx, "OPEN", "b", t0.Add(time.Minute))
 
-	if err := s.SetRole(ctx, g.ID, "b", Admin); err != nil {
+	if err := s.SetRole(ctx, g.ID, "owner", "b", Admin); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRole(ctx, g.ID, "owner", Member); !errors.Is(err, ErrNotMember) {
+	if err := s.SetRole(ctx, g.ID, "owner", "owner", Member); !errors.Is(err, ErrNotMember) {
 		t.Errorf("SetRole mustn't demote the owner: %v", err)
 	}
-	if err := s.SetRole(ctx, g.ID, "a", Owner); err == nil {
+	if err := s.SetRole(ctx, g.ID, "owner", "a", Owner); err == nil {
 		t.Error("SetRole mustn't make owners")
 	}
 	ms, _ := s.Members(ctx, g.ID)
@@ -190,7 +190,7 @@ func TestRolesAndTransfer(t *testing.T) {
 		t.Errorf("members should be owner, admins, members: %+v", ms)
 	}
 
-	if err := s.TransferOwnership(ctx, g.ID, "a"); err != nil {
+	if err := s.TransferOwnership(ctx, g.ID, "owner", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := s.RoleIn(ctx, g.ID, "a"); r != Owner {
@@ -202,7 +202,7 @@ func TestRolesAndTransfer(t *testing.T) {
 	if got, _ := s.Group(ctx, g.ID); got.OwnerID != "a" {
 		t.Errorf("owner_id: %q", got.OwnerID)
 	}
-	if err := s.TransferOwnership(ctx, g.ID, "stranger"); !errors.Is(err, ErrNotMember) {
+	if err := s.TransferOwnership(ctx, g.ID, "a", "stranger"); !errors.Is(err, ErrNotMember) {
 		t.Errorf("to a non-member: %v", err)
 	}
 }
@@ -218,7 +218,7 @@ func TestRemoveMemberDropsTheirFollows(t *testing.T) {
 	s.Follow(ctx, scope, frieren.ID, "owner")
 	s.AddToWatchlist(ctx, scope, frieren.ID, "a")
 
-	if err := s.RemoveMember(ctx, g.ID, "a"); err != nil {
+	if err := s.RemoveMember(ctx, g.ID, "a", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if f, _ := s.Followers(ctx, scope, frieren.ID); len(f) != 1 || f[0] != "owner" {
@@ -227,10 +227,10 @@ func TestRemoveMemberDropsTheirFollows(t *testing.T) {
 	if ok, _ := s.InWatchlist(ctx, scope, frieren.ID); !ok {
 		t.Error("what they saved stays")
 	}
-	if err := s.RemoveMember(ctx, g.ID, "owner"); err == nil {
+	if err := s.RemoveMember(ctx, g.ID, "owner", "owner"); err == nil {
 		t.Error("the owner can't be removed")
 	}
-	if err := s.RemoveMember(ctx, g.ID, "a"); !errors.Is(err, ErrNotMember) {
+	if err := s.RemoveMember(ctx, g.ID, "owner", "a"); !errors.Is(err, ErrNotMember) {
 		t.Errorf("twice: %v", err)
 	}
 }
@@ -250,19 +250,19 @@ func TestGroupsOfAndSettings(t *testing.T) {
 		t.Errorf("member count: %d", gs[0].Members)
 	}
 
-	if err := s.RenameGroup(ctx, b.ID, "Beta Team"); err != nil {
+	if err := s.RenameGroup(ctx, b.ID, "u", "Beta Team"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetInvitePolicy(ctx, b.ID, InvitesAnyone); err != nil {
+	if err := s.SetInvitePolicy(ctx, b.ID, "u", InvitesAnyone); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetInvitePolicy(ctx, b.ID, "everyone"); err == nil {
+	if err := s.SetInvitePolicy(ctx, b.ID, "u", "everyone"); err == nil {
 		t.Error("unknown policy accepted")
 	}
 	if got, _ := s.Group(ctx, b.ID); got.Name != "Beta Team" || got.Invites != InvitesAnyone {
 		t.Errorf("after update: %+v", got)
 	}
-	if err := s.RenameGroup(ctx, 999, "x"); !errors.Is(err, ErrNoGroup) {
+	if err := s.RenameGroup(ctx, 999, "u", "x"); !errors.Is(err, ErrNoGroup) {
 		t.Errorf("missing group: %v", err)
 	}
 }
@@ -285,7 +285,7 @@ func TestDeleteGroup(t *testing.T) {
 	if err != nil || saved != 1 || follows != 1 {
 		t.Errorf("stats: %d saved, %d follows, %v", saved, follows, err)
 	}
-	if err := s.DeleteGroup(ctx, g.ID); err != nil {
+	if err := s.DeleteGroup(ctx, g.ID, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Group(ctx, g.ID); !errors.Is(err, ErrNoGroup) {
@@ -309,7 +309,7 @@ func TestDeleteGroup(t *testing.T) {
 	if ok, _ := s.InWatchlist(ctx, GroupScope(keep.ID), frieren.ID); !ok {
 		t.Error("other groups' lists are untouched")
 	}
-	if err := s.DeleteGroup(ctx, g.ID); !errors.Is(err, ErrNoGroup) {
+	if err := s.DeleteGroup(ctx, g.ID, "owner"); !errors.Is(err, ErrNoGroup) {
 		t.Errorf("twice: %v", err)
 	}
 }
@@ -330,12 +330,12 @@ func TestActiveList(t *testing.T) {
 	}
 
 	// Leaving resets your active list if it was that group.
-	s.RemoveMember(ctx, g.ID, "a")
+	s.RemoveMember(ctx, g.ID, "a", "a")
 	if got, _ := s.ActiveList(ctx, "a"); got != "" {
 		t.Errorf("after leaving: %q", got)
 	}
 	// Deleting resets it for everyone.
-	s.DeleteGroup(ctx, g.ID)
+	s.DeleteGroup(ctx, g.ID, "owner")
 	if got, _ := s.ActiveList(ctx, "owner"); got != "" {
 		t.Errorf("after deleting: %q", got)
 	}
@@ -350,5 +350,78 @@ func TestFollowersByScope(t *testing.T) {
 	got, err := s.FollowersByScope(ctx, frieren.ID)
 	if err != nil || len(got) != 2 || len(got["group:1"]) != 2 || got["guild:9"][0] != "c" {
 		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+func TestGroupWritesCheckTheActorsRole(t *testing.T) {
+	s := newStore(t)
+	g := mustGroup(t, s, "Family", "owner")
+	invite(t, s, g, "OPEN", "", 5)
+	s.RedeemInvite(ctx, "OPEN", "admin", t0)
+	s.RedeemInvite(ctx, "OPEN", "a", t0)
+	s.RedeemInvite(ctx, "OPEN", "b", t0)
+	s.RedeemInvite(ctx, "OPEN", "admin2", t0)
+	s.SetRole(ctx, g.ID, "owner", "admin", Admin)
+	s.SetRole(ctx, g.ID, "owner", "admin2", Admin)
+
+	notAllowed := map[string]error{
+		"member sets a role":   s.SetRole(ctx, g.ID, "a", "b", Admin),
+		"admin sets a role":    s.SetRole(ctx, g.ID, "admin", "b", Admin),
+		"admin transfers":      s.TransferOwnership(ctx, g.ID, "admin", "a"),
+		"admin renames":        s.RenameGroup(ctx, g.ID, "admin", "x"),
+		"admin deletes":        s.DeleteGroup(ctx, g.ID, "admin"),
+		"member sets invites":  s.SetInvitePolicy(ctx, g.ID, "a", InvitesAnyone),
+		"member kicks":         s.RemoveMember(ctx, g.ID, "a", "b"),
+		"admin kicks an admin": s.RemoveMember(ctx, g.ID, "admin", "admin2"),
+		"stranger renames":     s.RenameGroup(ctx, g.ID, "stranger", "x"),
+		"stranger kicks":       s.RemoveMember(ctx, g.ID, "stranger", "a"),
+	}
+	for name, err := range notAllowed {
+		if !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got, _ := s.Group(ctx, g.ID); got.Name != "Family" || got.OwnerID != "owner" || got.Members != 5 {
+		t.Errorf("changed: %+v", got)
+	}
+
+	if err := s.SetInvitePolicy(ctx, g.ID, "admin", InvitesAnyone); err != nil {
+		t.Errorf("admins can set invites: %v", err)
+	}
+	if err := s.RemoveMember(ctx, g.ID, "admin", "b"); err != nil {
+		t.Errorf("admins can kick members: %v", err)
+	}
+}
+
+// Two transfers at once both pass the handler's role check. Only the first
+// may happen: after it, the old owner is an admin.
+func TestTwoTransfersAtOnce(t *testing.T) {
+	s := newStore(t)
+	g := mustGroup(t, s, "Family", "owner")
+	invite(t, s, g, "OPEN", "", 5)
+	s.RedeemInvite(ctx, "OPEN", "a", t0)
+	s.RedeemInvite(ctx, "OPEN", "b", t0)
+
+	if err := s.TransferOwnership(ctx, g.ID, "owner", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransferOwnership(ctx, g.ID, "owner", "b"); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("second transfer: %v", err)
+	}
+	if err := s.DeleteGroup(ctx, g.ID, "owner"); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("delete by the old owner: %v", err)
+	}
+	ms, _ := s.Members(ctx, g.ID)
+	owners := 0
+	for _, m := range ms {
+		if m.Role == Owner {
+			owners++
+		}
+	}
+	if owners != 1 {
+		t.Errorf("want one owner: %+v", ms)
+	}
+	if r, _ := s.RoleIn(ctx, g.ID, "a"); r != Owner {
+		t.Errorf("a should own it: %q", r)
 	}
 }

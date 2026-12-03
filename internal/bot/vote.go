@@ -443,6 +443,10 @@ func (b *Bot) handleBallot(i *discordgo.InteractionCreate, rest string) {
 		b.replyEphemeral(i, "This vote has ended.")
 		return
 	}
+	if deny := b.voteDeny(v, i); deny != "" {
+		b.denyEphemeral(i, deny)
+		return
+	}
 
 	v.mu.Lock()
 	defer v.mu.Unlock() // held while responding so updates land in order
@@ -464,6 +468,10 @@ func (b *Bot) handleVoteEnd(i *discordgo.InteractionCreate, id string) {
 		b.replyEphemeral(i, "This vote has already ended.")
 		return
 	}
+	if deny := b.voteDeny(v, i); deny != "" {
+		b.denyEphemeral(i, deny)
+		return
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.ended {
@@ -473,6 +481,25 @@ func (b *Bot) handleVoteEnd(i *discordgo.InteractionCreate, id string) {
 	b.finish(v)
 	content, embeds, comps := v.finalView(mrand.IntN)
 	b.updateMessage(i, content, embeds, comps)
+}
+
+// voteDeny says why the person clicking can't vote in or end v, or "" if
+// they can. A vote on a group's list is for its members only, like the
+// list's other buttons. It's checked before taking v.mu, so a slow lookup
+// doesn't hold up other clicks.
+func (b *Bot) voteDeny(v *vote, i *discordgo.InteractionCreate) string {
+	if !isGroupScope(v.scope) {
+		return ""
+	}
+	id, err := strconv.ParseInt(strings.TrimPrefix(v.scope, "group:"), 10, 64)
+	u := userOf(i)
+	if err != nil || u == nil {
+		return groupErrorMessage
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pickTimeout)
+	defer cancel()
+	_, deny := b.memberList(ctx, id, u.ID)
+	return deny
 }
 
 // expireVote closes a vote when its timer fires.
