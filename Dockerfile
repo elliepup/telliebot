@@ -1,13 +1,19 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.27-alpine AS build
+# The build stage runs on the build machine's platform and cross-compiles
+# (the binary is pure Go), which is much faster than emulating arm64.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 WORKDIR /src
 
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/telliebot ./cmd/telliebot \
+ARG TARGETOS TARGETARCH
+# The version the bot logs at startup. Releases set it to the tag.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+    -ldflags="-s -w -X main.version=$VERSION" -o /out/telliebot ./cmd/telliebot \
  && mkdir -p /out/data
 
 # distroless/static ships CA certs (needed for HTTPS) and runs as non-root.

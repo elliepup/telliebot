@@ -19,7 +19,11 @@ import (
 	"github.com/elliepup/telliebot/internal/tmdb"
 )
 
+// version is set at build time (-ldflags "-X main.version=v1.2.0").
+var version = "dev"
+
 func main() {
+	slog.Info("starting telliebot", "version", version)
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("load config", "err", err)
