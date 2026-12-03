@@ -12,6 +12,9 @@ you're feeling. Named after Ellie. 🐾
 Every option is optional. Every pick has a 🔄 **Reroll** button that picks again with the same
 settings.
 
+`/help` shows a short guide to every command, only to you, and says which list your commands are
+using.
+
 | Option       | Choices                                         | Default       |
 |--------------|-------------------------------------------------|---------------|
 | `mood`       | See below                                       | Surprise me   |

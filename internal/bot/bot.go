@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -91,6 +92,9 @@ type Bot struct {
 	now          func() time.Time // time.Now, swapped out in tests
 	stopNotifier context.CancelFunc
 	notifierDone chan struct{}
+	// commandIDs maps command names to their IDs once registered, for
+	// clickable mentions in /help.
+	commandIDs atomic.Pointer[map[string]string]
 }
 
 // New creates a bot. Call Open to connect.
@@ -127,6 +131,7 @@ func (b *Bot) Open() error {
 		b.s.Close()
 		return fmt.Errorf("register commands: %w", err)
 	}
+	b.setCommandIDs(cmds)
 	slog.Info("connected", "user", b.s.State.User.Username, "commands", len(cmds), "guild", b.guildID)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -259,6 +264,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 		},
 		notifyMeCommandDef(),
 		groupCommandDef(),
+		helpCommandDef,
 	}
 }
 
@@ -323,6 +329,8 @@ func (b *Bot) onInteraction(_ *discordgo.Session, i *discordgo.InteractionCreate
 			b.handleNotifyMe(i, l, stringOption(data.Options, "how"))
 		case "group":
 			b.handleGroup(i)
+		case "help":
+			b.handleHelp(i)
 		}
 		// /notify-me shows any DM trouble itself.
 		if data.Name != "notify-me" {
