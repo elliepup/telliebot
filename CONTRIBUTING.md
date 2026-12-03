@@ -23,6 +23,22 @@ docker build .
 Dependabot opens weekly PRs for Go modules and the Docker base images, and monthly ones for
 GitHub Actions.
 
+## Releases
+
+Releases are made by [release-please](https://github.com/googleapis/release-please) in
+[`.github/workflows/release.yml`](.github/workflows/release.yml), from the commit messages on
+`main`:
+
+- It keeps a "chore(main): release X.Y.Z" PR open, with the next version and a `CHANGELOG.md`
+  entry. `feat` bumps the minor version, `fix` and the other visible types the patch, and a
+  `BREAKING CHANGE:` footer the major version. `docs`, `refactor`, `test`, `ci` and `chore`
+  commits alone don't make a release.
+- Merging that PR tags `vX.Y.Z`, creates a GitHub release, and pushes the image to
+  `ghcr.io/elliepup/telliebot` as `X.Y.Z`, `X.Y`, `X` and `latest`.
+- Every other push to `main` pushes the image as `edge`.
+
+So the commit header is what users read in the changelog: write it for them.
+
 ## Commit Message Guidelines
 
 Every commit tells a story. A good commit message explains why a change was made, makes

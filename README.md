@@ -161,27 +161,59 @@ is in and in DMs.
    Under **Bot**, reset and copy the token.
 2. Invite the bot. Under **OAuth2 → URL Generator**, select the `bot` and
    `applications.commands` scopes, then open the generated URL.
-3. Copy `.env.example` to `.env` and fill it in. Set `GUILD_ID` to your server's ID while
-   developing so command changes show up instantly.
+3. Get the compose file and the example settings. You don't need a copy of the repo:
+
+   ```sh
+   mkdir telliebot && cd telliebot
+   curl -fsSLO https://raw.githubusercontent.com/elliepup/telliebot/main/compose.yaml
+   curl -fsSL -o .env https://raw.githubusercontent.com/elliepup/telliebot/main/.env.example
+   ```
+
+   Then fill in `.env`. Set `GUILD_ID` to your server's ID while developing so command changes
+   show up instantly.
 
 ## Running
 
-With Docker Compose (use `docker compose` instead if you have the Compose plugin):
-
 ```sh
-docker-compose up -d --build
-docker-compose logs -f
+docker compose up -d
+docker compose logs -f
 ```
+
+This runs the published image from `ghcr.io/elliepup/telliebot`, built for amd64 and arm64 (so a
+Raspberry Pi works too). The first log line says which version is running. The database lives in
+the `telliebot_telliebot-data` volume, so it survives upgrades.
 
 With plain Docker:
 
 ```sh
-docker build -t telliebot .
 docker run -d --name telliebot --env-file .env --restart unless-stopped \
-  -v telliebot-data:/data telliebot
+  -v telliebot_telliebot-data:/data ghcr.io/elliepup/telliebot:1
 ```
 
-The database lives in the `telliebot-data` volume, so it survives rebuilds.
+### Upgrading
+
+Take a backup first (see below), then:
+
+```sh
+docker compose pull && docker compose up -d
+docker image prune -f   # remove the old image
+```
+
+Which tag to use, in `compose.yaml`:
+
+| Tag       | Gets                                                                      |
+|-----------|---------------------------------------------------------------------------|
+| `:1`      | Every 1.x release: new features and fixes, never a breaking change. Recommended |
+| `:1.2.0`  | Exactly that version, until you change it                                 |
+| `:latest` | The newest release, including a future breaking 2.0                       |
+| `:edge`   | The newest commit on `main`, unreleased. For trying changes early         |
+
+Releases and what changed in each are on the
+[releases page](https://github.com/elliepup/telliebot/releases) and in `CHANGELOG.md`.
+
+**Rolling back:** database migrations only go forward. Going back to an older image after an
+upgrade usually works, since older versions ignore tables and columns they don't know, but it
+isn't guaranteed. Restoring the backup you took before upgrading always works.
 
 ### Backups
 
@@ -219,7 +251,16 @@ docker compose start telliebot
 
 (Compose prefixes the volume name with the project name. Check it with `docker volume ls`.)
 
-Locally:
+### Building it yourself
+
+From a copy of the repo, `compose.dev.yaml` builds the image instead of pulling it. It uses the same
+volume, so the data is shared:
+
+```sh
+docker compose -f compose.dev.yaml up -d --build
+```
+
+Or without Docker:
 
 ```sh
 go run ./cmd/telliebot

@@ -1,7 +1,12 @@
+# Runs the published image. Download this file and .env.example, fill in
+# .env, then: docker compose up -d
+# To build from a copy of the repo instead, use compose.dev.yaml.
+name: telliebot
 services:
   telliebot:
-    build: .
-    image: telliebot:latest
+    # :1 gets every 1.x release (features and fixes, never a breaking change).
+    # Pin one version with e.g. :1.2.0. See the README.
+    image: ghcr.io/elliepup/telliebot:1
     env_file: .env
     restart: unless-stopped
     volumes:

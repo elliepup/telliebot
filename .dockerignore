@@ -3,3 +3,4 @@
 *.md
 Dockerfile
 compose.yaml
+compose.dev.yaml
