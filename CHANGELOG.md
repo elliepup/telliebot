@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/elliepup/telliebot/compare/v1.0.0...v1.0.1) (2026-12-14)
+
+
+### Dependencies and Build
+
+* **deps:** bump modernc.org/sqlite ([#48](https://github.com/elliepup/telliebot/issues/48)) ([a3b480b](https://github.com/elliepup/telliebot/commit/a3b480bcfe132b0a1400f0850856cdf673b7710c))
+
 ## 1.0.0 (2026-12-03)
 
 
